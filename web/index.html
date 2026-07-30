@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Article Video Tool</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <section class="workspace">
+        <form id="generateForm" class="panel">
+          <div class="brand-row">
+            <div>
+              <p class="eyebrow">MMO View</p>
+              <h1>Article Video Tool</h1>
+            </div>
+            <span class="status-pill" id="serverState">Ready</span>
+          </div>
+
+          <label class="field">
+            <span>Link bài báo</span>
+            <input id="url" name="url" type="url" required placeholder="https://..." />
+          </label>
+
+          <div class="grid-2">
+            <label class="field">
+              <span>Thời lượng</span>
+              <select id="duration" name="duration">
+                <option value="45" selected>45 giây</option>
+                <option value="60">60 giây</option>
+                <option value="83">83 giây như mẫu</option>
+                <option value="120">2 phút</option>
+              </select>
+            </label>
+
+            <label class="field">
+              <span>Nhịp cảnh</span>
+              <select id="pace" name="pace">
+                <option value="quick" selected>Nhanh</option>
+                <option value="balanced">Vừa</option>
+                <option value="slow">Chậm</option>
+              </select>
+            </label>
+          </div>
+
+          <label class="field">
+            <span>Ngôn ngữ voice</span>
+            <select id="language" name="language">
+              <option value="vi" selected>Tiếng Việt mặc định</option>
+              <option value="en">English voice UK</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span>Tiêu đề thay thế</span>
+            <input id="headline" name="headline" type="text" placeholder="Để trống để lấy từ bài báo" />
+          </label>
+
+          <div class="toggle-row">
+            <label class="toggle">
+              <input id="voice" name="voice" type="checkbox" checked />
+              <span id="voiceLabel">Gen giọng tiếng Việt</span>
+            </label>
+            <label class="toggle">
+              <input id="websearch" name="websearch" type="checkbox" checked />
+              <span>Tìm ảnh Google/Web theo từng cảnh</span>
+            </label>
+          </div>
+
+          <button class="primary" id="submitButton" type="submit">Tạo preview</button>
+        </form>
+
+        <aside class="preview">
+          <div class="phone" id="mockPhone">
+            <div class="phone-grid"></div>
+            <h2 id="previewTitle">XEM TRƯỚC</h2>
+            <div class="sample-card">
+              <div class="sample-image"></div>
+              <span class="tag tag-yellow">CẢNH</span>
+              <span class="tag tag-red">NHÃN</span>
+              <span class="sticker">▶</span>
+            </div>
+            <div class="caption">Preview <mark>trước khi lưu</mark></div>
+          </div>
+          <video id="previewVideo" class="preview-video" controls playsinline hidden></video>
+        </aside>
+      </section>
+
+      <section class="job-panel" id="jobPanel" hidden>
+        <div class="job-top">
+          <strong id="jobTitle">Đang chuẩn bị</strong>
+          <span id="jobPercent">0%</span>
+        </div>
+        <div class="meter"><div id="meterBar"></div></div>
+        <pre id="log"></pre>
+        <div class="actions">
+          <button id="saveButton" class="save" type="button" hidden>Save video</button>
+          <a id="downloadLink" class="download" hidden>Tải MP4</a>
+        </div>
+        <p id="savePath" class="save-path" hidden></p>
+      </section>
+    </main>
+
+    <script src="/static/app.js"></script>
+  </body>
+</html>
