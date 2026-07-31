@@ -36,6 +36,9 @@ from article_video.config import load_config, resolve_project_path
 from article_video.services.media.media_pipeline import MediaPipeline
 from article_video.services.project_pipeline import ProjectPipeline
 from article_video.services.pronunciation_dictionary import PronunciationDictionary
+from article_video.services.tts.omnivoice_service import OmniVoiceService
+from article_video.services.tts.project_voice import generate_project_voice
+from article_video.services.tts.voice_registry import VoiceRegistry
 from article_video.services.upload_validator import validate_upload
 
 
@@ -58,6 +61,7 @@ USER_AGENT = (
 
 app = Flask(__name__, static_folder=str(WEB_DIR), static_url_path="/static")
 jobs: dict[str, dict] = {}
+voice_jobs: dict[str, dict] = {}
 edge_voice_cache: dict[str, list[dict]] = {}
 project_database = Database()
 
@@ -2659,15 +2663,9 @@ def pronunciation_save():
         return jsonify({"error": str(exc)}), 400
 
 
-def _bundle_models(project_id: str, scene_id: str):
-    bundle = project_database.project_bundle(project_id)
-    if not bundle:
-        raise ValueError("Không tìm thấy dự án")
-    scene_row = next((item for item in bundle["scenes"] if item["id"] == scene_id), None)
-    if not scene_row:
-        raise ValueError("Không tìm thấy cảnh")
+def _scene_model(scene_row: dict) -> ScenePlan:
     scene_metadata = json.loads(scene_row.get("metadata_json") or "{}")
-    scene = ScenePlan(
+    return ScenePlan(
         **{
             **scene_metadata,
             **{key: scene_row[key] for key in (
@@ -2679,6 +2677,16 @@ def _bundle_models(project_id: str, scene_id: str):
             "search_queries": json.loads(scene_row.get("search_queries_json") or "[]"),
         }
     )
+
+
+def _bundle_models(project_id: str, scene_id: str):
+    bundle = project_database.project_bundle(project_id)
+    if not bundle:
+        raise ValueError("Không tìm thấy dự án")
+    scene_row = next((item for item in bundle["scenes"] if item["id"] == scene_id), None)
+    if not scene_row:
+        raise ValueError("Không tìm thấy cảnh")
+    scene = _scene_model(scene_row)
     article_row = bundle["article"]
     article_metadata = json.loads(article_row.get("metadata_json") or "{}")
     article = ArticleDocument(
@@ -2809,7 +2817,90 @@ def voice_list():
         voices = edge_voices_for_locale(locale)
     except Exception as exc:
         return jsonify({"error": f"Không tải được danh sách voice: {shorten(str(exc), 180)}"}), 500
-    return jsonify({"locale": locale, "voices": voices})
+    omnivoice_profiles = []
+    for profile in VoiceRegistry().list_profiles():
+        profile_language = str(profile.get("language", "")).lower()
+        if profile_language not in {"", "multilingual"}:
+            if locale.startswith("vi") and not profile_language.startswith(("vi", "vietnam")):
+                continue
+            if locale.startswith("en") and not profile_language.startswith(("en", "english")):
+                continue
+        omnivoice_profiles.append(
+            {
+                "id": f"omnivoice:{profile['id']}",
+                "name": f"OmniVoice — {profile['name']}",
+                "gender": "AI local",
+                "engine": "omnivoice",
+                "natural": True,
+            }
+        )
+    return jsonify({"locale": locale, "voices": omnivoice_profiles + voices})
+
+
+@app.get("/api/omnivoice/health")
+def omnivoice_health():
+    return jsonify(OmniVoiceService().health())
+
+
+def _run_voice_job(job_id: str, project_id: str, voice_id: str):
+    job = voice_jobs[job_id]
+    try:
+        bundle = project_database.project_bundle(project_id)
+        if not bundle:
+            raise ValueError("Không tìm thấy dự án")
+        scenes = [_scene_model(row) for row in bundle["scenes"]]
+        config = load_config()
+        project_root = (
+            resolve_project_path(config, config["app"]["projects_dir"]) / project_id
+        )
+
+        def report(progress: int, stage: str):
+            job.update(progress=progress, stage=stage)
+
+        result = generate_project_voice(
+            project_id,
+            scenes,
+            voice_id.removeprefix("omnivoice:") or "default",
+            bundle["project"]["language"],
+            project_root,
+            project_database,
+            report,
+        )
+        job.update(status="done", progress=100, stage="Voice đã sẵn sàng", result=result)
+    except Exception as exc:
+        job.update(status="error", stage="Tạo voice thất bại", error=shorten(str(exc), 800))
+
+
+@app.post("/api/projects/<project_id>/voice")
+def create_project_voice(project_id: str):
+    payload = request.get_json(force=True, silent=True) or {}
+    voice_id = str(payload.get("voice_id") or "omnivoice:default")
+    if not voice_id.startswith("omnivoice:"):
+        return jsonify(
+            {"error": "Storyboard mới dùng OmniVoice. Hãy chọn một giọng có nhãn OmniVoice."}
+        ), 400
+    job_id = uuid.uuid4().hex
+    voice_jobs[job_id] = {
+        "id": job_id,
+        "project_id": project_id,
+        "status": "running",
+        "stage": "Khởi động OmniVoice",
+        "progress": 0,
+    }
+    threading.Thread(
+        target=_run_voice_job,
+        args=(job_id, project_id, voice_id),
+        daemon=True,
+    ).start()
+    return jsonify({"voice_job_id": job_id})
+
+
+@app.get("/api/voice-jobs/<job_id>")
+def project_voice_status(job_id: str):
+    job = voice_jobs.get(job_id)
+    if not job:
+        return jsonify({"error": "Không tìm thấy voice job"}), 404
+    return jsonify(job)
 
 
 @app.post("/api/voice-preview")
@@ -2817,6 +2908,33 @@ def voice_preview():
     payload = request.get_json(force=True, silent=True) or {}
     locale = payload.get("locale", "vi-VN")
     voice_id = normalize_text(payload.get("voice_id", ""))
+    if voice_id.startswith("omnivoice:"):
+        language = "vi" if locale.startswith("vi-") else "en"
+        default_text = (
+            "Xin chào! Đây là giọng đọc sẽ được giữ cố định xuyên suốt video của bạn."
+            if language == "vi" else
+            "Hello! This voice will stay consistent throughout your video."
+        )
+        sample_text = shorten(normalize_text(payload.get("text", "")) or default_text, 180)
+        preview_id = uuid.uuid4().hex
+        output_path = VOICE_PREVIEW_DIR / f"{preview_id}.wav"
+        try:
+            OmniVoiceService().synthesize(
+                sample_text,
+                output_path,
+                voice_id.removeprefix("omnivoice:") or "default",
+                language,
+            )
+        except Exception as exc:
+            return jsonify({"error": f"OmniVoice không tạo được audio: {shorten(str(exc), 300)}"}), 500
+        return jsonify(
+            {
+                "voice_preview_id": preview_id,
+                "voice_id": voice_id,
+                "audio_url": f"/voice-previews/{preview_id}.wav",
+                "message": f"Đã khóa {voice_id} cho toàn bộ video",
+            }
+        )
     allowed = {item["id"] for item in edge_voices_for_locale(locale)}
     if voice_id not in allowed:
         return jsonify({"error": "Voice không thuộc quốc gia/ngôn ngữ đã chọn"}), 400
@@ -2845,6 +2963,15 @@ def voice_preview():
 def voice_preview_file(preview_id: str):
     safe_id = re.sub(r"[^a-f0-9]", "", preview_id)[:32]
     path = VOICE_PREVIEW_DIR / f"{safe_id}.mp3"
+    if not safe_id or not path.exists():
+        return jsonify({"error": "Không tìm thấy voice nghe thử"}), 404
+    return send_from_directory(VOICE_PREVIEW_DIR, path.name, as_attachment=False)
+
+
+@app.get("/voice-previews/<preview_id>.wav")
+def omnivoice_preview_file(preview_id: str):
+    safe_id = re.sub(r"[^a-f0-9]", "", preview_id)[:32]
+    path = VOICE_PREVIEW_DIR / f"{safe_id}.wav"
     if not safe_id or not path.exists():
         return jsonify({"error": "Không tìm thấy voice nghe thử"}), 404
     return send_from_directory(VOICE_PREVIEW_DIR, path.name, as_attachment=False)

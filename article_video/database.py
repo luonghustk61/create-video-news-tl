@@ -354,6 +354,39 @@ class Database:
                 (uuid.uuid4().hex, language, display_text, speech_text, now, now),
             )
 
+    def save_voice_segment(
+        self,
+        scene_id: str,
+        voice_id: str,
+        speech_hash: str,
+        local_path: Path,
+        duration: float,
+        sample_rate: int,
+        metadata: dict[str, Any],
+    ) -> None:
+        with self.connect() as db:
+            db.execute("DELETE FROM voice_segments WHERE scene_id=?", (scene_id,))
+            db.execute(
+                "INSERT INTO voice_segments VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    uuid.uuid4().hex, scene_id, voice_id, speech_hash, str(local_path),
+                    duration, sample_rate, "ready",
+                    json.dumps(metadata, ensure_ascii=False),
+                ),
+            )
+
+    def update_scene_timings(self, project_id: str, scenes: list[ScenePlan]) -> None:
+        with self.connect() as db:
+            for scene in scenes:
+                db.execute(
+                    "UPDATE scenes SET start_time=?, end_time=?, duration=? WHERE id=? AND project_id=?",
+                    (scene.start_time, scene.end_time, scene.duration, scene.id, project_id),
+                )
+            db.execute(
+                "UPDATE projects SET status='voice_ready', updated_at=? WHERE id=?",
+                (self._now(), project_id),
+            )
+
     def list_pronunciations(self, language: str) -> dict[str, str]:
         with self.connect() as db:
             rows = db.execute(
@@ -446,6 +479,16 @@ class Database:
                     (project_id,),
                 )
             ]
+            voice_segments = [
+                dict(row)
+                for row in db.execute(
+                    """
+                    SELECT vs.* FROM voice_segments vs JOIN scenes s ON s.id=vs.scene_id
+                    WHERE s.project_id=? ORDER BY s.order_index
+                    """,
+                    (project_id,),
+                )
+            ]
             return {
                 "project": dict(project),
                 "article": dict(article) if article else None,
@@ -454,4 +497,5 @@ class Database:
                 "scenes": scenes,
                 "subtitles": subtitles,
                 "media": media,
+                "voice_segments": voice_segments,
             }

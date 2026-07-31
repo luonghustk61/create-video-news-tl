@@ -49,6 +49,21 @@
 - [x] Uploaded image/video validation and manual selection persistence.
 - [x] Milestone 3 tests: `16 passed` total.
 
-## Milestones 4–6
+## Milestone 4 — Complete
+
+- [x] Read and integrated OmniVoice Studio's real FastAPI `/generate` entrypoint.
+- [x] Backend auto-start uses the D-drive repo, data, Hugging Face cache and temp directories.
+- [x] Fixed backend working directory and Hugging Face hub cache resolution.
+- [x] One fixed profile ID and deterministic seed are used for every scene in a project.
+- [x] Scene audio cache is keyed by speech text, voice, language, seed and adapter version.
+- [x] Empty/malformed audio is detected with ffprobe; generation retries with actionable errors.
+- [x] FFmpeg silence trim, high-pass, compression, loudness normalization and limiter.
+- [x] Scene timings update from actual audio duration; subtitle cues and ASS are rebuilt afterward.
+- [x] OmniVoice profiles appear before Edge voices; storyboard has one-click full-project voice generation.
+- [x] App-related C-drive caches/data (about 15.09 GB) moved to D with compatibility junctions.
+- [x] Milestone 4 tests: `19 passed` total.
+- [x] Real RTX 3060 smoke: health CUDA OK; Vietnamese WAV 1.290 s; English WAV 2.554 s; 24 kHz mono.
+
+## Milestones 5–6
 
 Pending implementation and validation.

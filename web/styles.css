@@ -500,6 +500,17 @@ pre {
 .media-source { font-size: 12px; color: #91a0ad !important; }
 .scene-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
 .upload-label { display: inline-flex; align-items: center; cursor: pointer; }
+.voice-project-action {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 16px;
+  padding: 14px;
+  border: 1px solid #2c7b7d;
+  border-radius: 8px;
+  background: #102123;
+}
+.voice-project-action span { color: #9debed; font-size: 13px; }
 .pronunciation-editor {
   display: grid;
   grid-template-columns: 1.2fr 1.2fr auto;

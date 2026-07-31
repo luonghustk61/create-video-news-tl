@@ -14,6 +14,8 @@ ollama:
 omnivoice:
   root_path: auto
   python_executable: auto
+  data_dir: D:/Business/AutoGenVid/OmniVoiceData
+  cache_dir: D:/Business/AutoGenVid/.cache/huggingface/hub
   vi_voice_reference: auto
   en_voice_reference: auto
   output_sample_rate: 24000

@@ -108,6 +108,10 @@ function showAnalysis(bundle) {
     </article>`;
   }).join("");
   storyboardTab.innerHTML = `
+    <div class="voice-project-action">
+      <button class="primary" id="generateProjectVoice" type="button">Tạo voice OmniVoice cho toàn storyboard</button>
+      <span id="projectVoiceStatus">Một giọng và một seed sẽ được giữ cho mọi cảnh.</span>
+    </div>
     <form class="pronunciation-editor" id="pronunciationEditor">
       <strong>Lưu cách phát âm cho lần sau</strong>
       <input name="display_text" placeholder="Tên hiển thị, ví dụ: Szoboszlai" required />
@@ -115,6 +119,35 @@ function showAnalysis(bundle) {
       <button class="secondary" type="submit">Lưu cách đọc</button>
       <small id="pronunciationMessage"></small>
     </form>${sceneCards}`;
+  document.querySelector("#generateProjectVoice").addEventListener("click", async event => {
+    const status = document.querySelector("#projectVoiceStatus");
+    event.currentTarget.disabled = true;
+    status.textContent = "Đang khởi động OmniVoice…";
+    try {
+      const response = await fetch(`/api/projects/${project.id}/voice`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ voice_id: voiceChoice.value })
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Không tạo được voice job");
+      while (true) {
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        const job = await fetch(`/api/voice-jobs/${data.voice_job_id}`).then(value => value.json());
+        status.textContent = `${job.stage} — ${job.progress || 0}%`;
+        if (job.status === "done") {
+          status.textContent = `Hoàn tất ${job.result.scene_count} cảnh, ${job.result.duration.toFixed(1)} giây.`;
+          const refreshed = await fetch(`/api/projects/${project.id}`).then(value => value.json());
+          showAnalysis(refreshed);
+          break;
+        }
+        if (job.status === "error") throw new Error(job.error || job.stage);
+      }
+    } catch (error) {
+      status.textContent = error.message;
+      event.currentTarget.disabled = false;
+    }
+  });
   document.querySelector("#pronunciationEditor").addEventListener("submit", async event => {
     event.preventDefault();
     const values = new FormData(event.currentTarget);
