@@ -64,6 +64,20 @@
 - [x] Milestone 4 tests: `19 passed` total.
 - [x] Real RTX 3060 smoke: health CUDA OK; Vietnamese WAV 1.290 s; English WAV 2.554 s; 24 kHz mono.
 
-## Milestones 5–6
+## Milestone 5 — Complete
 
-Pending implementation and validation.
+- [x] Modular timeline builder, FFmpeg renderer and ffprobe validator.
+- [x] Per-scene local approved media and per-scene OmniVoice audio are mandatory.
+- [x] 1080×1920, 30 fps, H.264, AAC, yuv420p and faststart output.
+- [x] RTX/NVENC auto-detection with `libx264` fallback.
+- [x] Four deterministic pan/zoom variants, short fades and restrained overlays.
+- [x] Locally synthesized copyright-free swoosh/ting effects mixed below narration.
+- [x] ASS subtitles burned after the scene timeline is assembled.
+- [x] Background render jobs persist progress, commands, output and validation in SQLite.
+- [x] Final Check UI blocks render for audit/media/voice/subtitle failures.
+- [x] Milestone 5 tests: `20 passed` total.
+- [x] FFmpeg smoke render passed with 1080×1920 video and AAC audio.
+
+## Milestone 6
+
+Pending end-to-end validation, documentation and final bug fixing.

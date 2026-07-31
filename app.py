@@ -40,6 +40,8 @@ from article_video.services.tts.omnivoice_service import OmniVoiceService
 from article_video.services.tts.project_voice import generate_project_voice
 from article_video.services.tts.voice_registry import VoiceRegistry
 from article_video.services.upload_validator import validate_upload
+from article_video.services.render.ffmpeg_renderer import FFmpegRenderer
+from article_video.services.render.timeline_builder import build_timeline
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -2901,6 +2903,90 @@ def project_voice_status(job_id: str):
     if not job:
         return jsonify({"error": "Không tìm thấy voice job"}), 404
     return jsonify(job)
+
+
+def _run_project_render(job_id: str, project_id: str):
+    try:
+        bundle = project_database.project_bundle(project_id)
+        if not bundle:
+            raise ValueError("Không tìm thấy dự án")
+        unsupported = [
+            item for item in bundle["script"] if item["audit_status"] != "verified"
+        ]
+        if unsupported:
+            raise ValueError("Kịch bản còn câu chưa vượt qua audit")
+        timeline = build_timeline(bundle)
+        config = load_config()
+        project_root = (
+            resolve_project_path(config, config["app"]["projects_dir"]) / project_id
+        )
+        ass_path = project_root / "subtitles" / "subtitles.ass"
+        if not ass_path.exists():
+            raise ValueError("Chưa có subtitle ASS; hãy tạo voice trước")
+        output = project_root / "renders" / f"{project_id}.mp4"
+
+        def report(progress: int, stage: str):
+            project_database.update_render_job(job_id, "running", progress)
+
+        result = FFmpegRenderer(
+            int(config["render"]["width"]),
+            int(config["render"]["height"]),
+            int(config["render"]["fps"]),
+        ).render(
+            timeline,
+            ass_path,
+            output,
+            project_root / "render_work" / job_id,
+            report,
+        )
+        project_database.update_render_job(
+            job_id,
+            "done",
+            100,
+            result["output_path"],
+            result["commands"],
+            result["validation"],
+        )
+    except Exception as exc:
+        project_database.update_render_job(
+            job_id, "error", 0, error_message=shorten(str(exc), 1800)
+        )
+
+
+@app.post("/api/projects/<project_id>/render")
+def start_project_render(project_id: str):
+    if not project_database.project_bundle(project_id):
+        return jsonify({"error": "Không tìm thấy dự án"}), 404
+    job_id = project_database.create_render_job(project_id)
+    threading.Thread(
+        target=_run_project_render,
+        args=(job_id, project_id),
+        daemon=True,
+    ).start()
+    return jsonify({"render_job_id": job_id})
+
+
+@app.get("/api/render-jobs/<job_id>")
+def render_project_status(job_id: str):
+    job = project_database.render_job(job_id)
+    if not job:
+        return jsonify({"error": "Không tìm thấy render job"}), 404
+    if job["status"] == "done":
+        job["download_url"] = f"/project-renders/{job_id}"
+    return jsonify(job)
+
+
+@app.get("/project-renders/<job_id>")
+def project_render_file(job_id: str):
+    job = project_database.render_job(job_id)
+    if not job or job["status"] != "done":
+        return jsonify({"error": "Video chưa sẵn sàng"}), 404
+    config = load_config()
+    storage_root = Path(config["storage"]["root"]).resolve()
+    path = Path(job["output_path"]).resolve()
+    if storage_root not in path.parents or not path.exists():
+        return jsonify({"error": "Đường dẫn video không hợp lệ"}), 404
+    return send_from_directory(path.parent, path.name, as_attachment=True)
 
 
 @app.post("/api/voice-preview")

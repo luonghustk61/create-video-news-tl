@@ -511,6 +511,17 @@ pre {
   background: #102123;
 }
 .voice-project-action span { color: #9debed; font-size: 13px; }
+.final-check-list {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 18px;
+}
+.final-check-list > div {
+  padding: 11px 13px;
+  border-radius: 7px;
+}
+.check-ok { background: #10291f; color: #70e0a4; }
+.check-error { background: #32191b; color: #ff8e93; }
 .pronunciation-editor {
   display: grid;
   grid-template-columns: 1.2fr 1.2fr auto;

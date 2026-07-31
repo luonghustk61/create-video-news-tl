@@ -387,6 +387,46 @@ class Database:
                 (self._now(), project_id),
             )
 
+    def create_render_job(self, project_id: str) -> str:
+        job_id = uuid.uuid4().hex
+        now = self._now()
+        with self.connect() as db:
+            db.execute(
+                "INSERT INTO render_jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (job_id, project_id, "queued", 0, "", "[]", "{}", "", now, now),
+            )
+        return job_id
+
+    def update_render_job(
+        self,
+        job_id: str,
+        status: str,
+        progress: float,
+        output_path: str = "",
+        commands: list | None = None,
+        validation: dict | None = None,
+        error_message: str = "",
+    ) -> None:
+        with self.connect() as db:
+            db.execute(
+                """
+                UPDATE render_jobs SET status=?, progress=?, output_path=?,
+                  ffmpeg_command_json=?, validation_json=?, error_message=?, updated_at=?
+                WHERE id=?
+                """,
+                (
+                    status, progress, output_path,
+                    json.dumps(commands or [], ensure_ascii=False),
+                    json.dumps(validation or {}, ensure_ascii=False),
+                    error_message[:2000], self._now(), job_id,
+                ),
+            )
+
+    def render_job(self, job_id: str) -> dict[str, Any] | None:
+        with self.connect() as db:
+            row = db.execute("SELECT * FROM render_jobs WHERE id=?", (job_id,)).fetchone()
+            return dict(row) if row else None
+
     def list_pronunciations(self, language: str) -> dict[str, str]:
         with self.connect() as db:
             rows = db.execute(

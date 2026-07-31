@@ -27,6 +27,7 @@ const sourceTab = document.querySelector("#sourceTab");
 const factsTab = document.querySelector("#factsTab");
 const scriptTab = document.querySelector("#scriptTab");
 const storyboardTab = document.querySelector("#storyboardTab");
+const finalTab = document.querySelector("#finalTab");
 
 let currentJobId = "";
 let voicePreviewId = "";
@@ -148,6 +149,46 @@ function showAnalysis(bundle) {
       event.currentTarget.disabled = false;
     }
   });
+  const selectedMedia = (bundle.media || []).filter(item => item.selected);
+  const checks = [
+    ["Mọi câu fact đã audit", (bundle.script || []).every(item => item.audit_status === "verified")],
+    ["Mọi cảnh có media đã duyệt", selectedMedia.length === (bundle.scenes || []).length],
+    ["Không lặp media quá mức", new Set(selectedMedia.map(item => item.local_path || item.original_url)).size >= Math.ceil(selectedMedia.length / 2)],
+    ["Voice đã tạo đủ", (bundle.voice_segments || []).length === (bundle.scenes || []).length],
+    ["Subtitle đã tạo", (bundle.subtitles || []).length > 0]
+  ];
+  const canRender = checks.every(item => item[1]);
+  finalTab.innerHTML = `
+    <div class="final-check-list">${checks.map(item => `<div class="${item[1] ? "check-ok" : "check-error"}">${item[1] ? "✓" : "×"} ${escapeHtml(item[0])}</div>`).join("")}</div>
+    <button class="primary" id="renderProjectButton" type="button" ${canRender ? "" : "disabled"}>Render MP4 bằng GPU</button>
+    <p id="renderProjectStatus">${canRender ? "Sẵn sàng render 1080×1920." : "Cần xử lý các mục lỗi trước khi render."}</p>
+    <a id="projectDownloadLink" class="download" hidden>Tải video MP4</a>`;
+  document.querySelector("#renderProjectButton").addEventListener("click", async event => {
+    event.currentTarget.disabled = true;
+    const status = document.querySelector("#renderProjectStatus");
+    status.textContent = "Đang chuẩn bị FFmpeg…";
+    try {
+      const response = await fetch(`/api/projects/${project.id}/render`, { method: "POST" });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Không tạo được render job");
+      while (true) {
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        const job = await fetch(`/api/render-jobs/${data.render_job_id}`).then(value => value.json());
+        status.textContent = `Đang render — ${Math.round(job.progress || 0)}%`;
+        if (job.status === "done") {
+          status.textContent = "Render hoàn tất, video đã qua ffprobe.";
+          const link = document.querySelector("#projectDownloadLink");
+          link.href = job.download_url;
+          link.hidden = false;
+          break;
+        }
+        if (job.status === "error") throw new Error(job.error_message || "Render thất bại");
+      }
+    } catch (error) {
+      status.textContent = error.message;
+      event.currentTarget.disabled = false;
+    }
+  });
   document.querySelector("#pronunciationEditor").addEventListener("submit", async event => {
     event.preventDefault();
     const values = new FormData(event.currentTarget);
@@ -203,6 +244,7 @@ document.querySelectorAll(".analysis-tab").forEach(tab => {
     factsTab.hidden = tab.dataset.tab !== "facts";
     scriptTab.hidden = tab.dataset.tab !== "script";
     storyboardTab.hidden = tab.dataset.tab !== "storyboard";
+    finalTab.hidden = tab.dataset.tab !== "final";
   });
 });
 
@@ -218,6 +260,7 @@ analyzeButton.addEventListener("click", async () => {
   factsTab.innerHTML = "";
   scriptTab.innerHTML = "";
   storyboardTab.innerHTML = "";
+  finalTab.innerHTML = "";
   analyzeButton.disabled = true;
   try {
     const response = await fetch("/api/projects/analyze", {
