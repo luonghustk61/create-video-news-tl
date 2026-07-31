@@ -3,8 +3,10 @@ $ProjectRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $ProjectRoot
 $env:UV_CACHE_DIR = "D:\Business\AutoGenVid\.uv-cache"
 $env:PIP_CACHE_DIR = "D:\Business\AutoGenVid\.pip-cache"
-$env:HF_HOME = Join-Path $ProjectRoot ".cache\huggingface"
-$env:TORCH_HOME = Join-Path $ProjectRoot ".cache\torch"
+$env:HF_HOME = "D:\Business\AutoGenVid\.cache\huggingface"
+$env:HF_HUB_CACHE = "D:\Business\AutoGenVid\.cache\huggingface\hub"
+$env:TORCH_HOME = "D:\Business\AutoGenVid\.cache\torch"
+$env:OLLAMA_MODELS = "D:\Business\AutoGenVid\OllamaData\models"
 
 Write-Host "Project: $ProjectRoot"
 Write-Host "Cache: UV=$env:UV_CACHE_DIR PIP=$env:PIP_CACHE_DIR"

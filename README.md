@@ -1,72 +1,90 @@
-# Create Video News TL
+# Article Video Tool
 
-Tool local tạo video dọc từ link bài báo: tự lấy nội dung bài viết, chọn ảnh theo từng cảnh, tạo voice, render preview trước rồi mới lưu MP4.
+Công cụ local-first biến URL bài báo bóng đá thành video dọc có facts, kịch bản, storyboard, media có nguồn, một giọng OmniVoice xuyên suốt, subtitle ASS và MP4 render bằng FFmpeg/NVENC.
 
-## Tính năng
+## Tính năng chính
 
-- Tạo preview trước khi lưu video.
-- Tiếng Việt là mặc định; chỉ khi chọn English mới dùng giọng English.
-- Voice tiếng Việt dùng VoxCPM2 qua OmniVoice helper local.
-- Voice English dùng KittenTTS trong môi trường OmniVoice.
-- Độ dài video cân theo voice/kịch bản thực tế, không ép cố định.
-- Ảnh ưu tiên từ bài viết; ảnh web chỉ dùng khi đủ khớp entity/keyword.
-- Render video dọc 720x1280 với animation pop-up, khung ảnh, sticker, label và caption.
+- Trích bài bằng Trafilatura, DOM fallback và Playwright fallback tùy chọn.
+- Facts có câu trích nguồn, URL, confidence và trạng thái kiểm chứng.
+- Mọi câu thông tin trong kịch bản gắn `fact_ids`; câu unsupported chặn render.
+- Thời lượng tự động theo số fact hoặc cố định với tốc độ đọc Việt/Anh.
+- Storyboard 3–6,5 giây/cảnh; `display_text` tách khỏi `speech_text`.
+- Article media → Wikimedia → Openverse → graphic fallback an toàn.
+- Hiện score, nguồn, license; cho tìm lại và upload media thủ công.
+- OmniVoice chạy local trên RTX, cùng profile/seed cho toàn video.
+- FFmpeg tạo SFX local, animation đa dạng, ASS, H.264/AAC 1080×1920.
+- SQLite giữ toàn bộ trạng thái sau khi đóng app.
 
-## Cài app
+Không cần OpenAI API, Anthropic API hay dịch vụ trả phí.
 
-Yêu cầu có Python 3.11+ và FFmpeg trong PATH.
+## Chạy nhanh trên máy hiện tại
 
-```bat
-git clone https://github.com/luonghustk61/create-video-news-tl.git
-cd create-video-news-tl
-run_app.bat
+```powershell
+cd D:\Business\AutoGenVid\create-video-news-tl
+.\scripts\check_environment.ps1
+.\scripts\start_app.ps1
 ```
 
-App chạy tại:
+Mở `http://127.0.0.1:7860`.
+
+Nếu chưa có `.venv` trên D:
+
+```powershell
+$env:ARTICLE_VIDEO_PYTHON='D:\Business\AutoGenVid\python\python.exe'
+.\scripts\setup_windows.ps1
+```
+
+Script không tự cài Python vào C. Package và cache mới được giữ trong `D:\Business\AutoGenVid`.
+
+## Quy trình sử dụng
+
+1. Dán URL và chọn quốc gia/ngôn ngữ, thời lượng, nhịp.
+2. Chọn một voice có nhãn OmniVoice, bấm nghe thử.
+3. Bấm **Phân tích nguồn, facts và kịch bản**.
+4. Kiểm tra các tab Nguồn, Facts, Kịch bản và Storyboard.
+5. Tìm lại hoặc upload media ở cảnh chưa phù hợp; có thể dùng graphic an toàn.
+6. Sửa cách phát âm nếu cần, rồi tạo voice cho toàn storyboard.
+7. Mở tab Kiểm tra cuối và render MP4 bằng GPU.
+
+## Ollama
+
+Ứng dụng tự chọn model đã cài theo ưu tiên trong `article_video/discovery.py`. Máy hiện tại dùng `gemma4:e4b` cho text/vision fallback. Để ghim model:
+
+```yaml
+# config/local.yaml
+ollama:
+  text_model: gemma4:e4b
+  vision_model: gemma4:e4b
+```
+
+## OmniVoice
+
+Repo được phát hiện tại:
 
 ```text
-http://127.0.0.1:7860
+D:\Business\AutoGenVid\create-video-news-tl\OmniVoice-Studio
 ```
 
-## Cài OmniVoice cho voice tự nhiên
+Dữ liệu và model:
 
-Chạy:
-
-```bat
-setup_omnivoice_windows.bat
+```text
+D:\Business\AutoGenVid\OmniVoiceData
+D:\Business\AutoGenVid\.cache\huggingface\hub
 ```
 
-Script này sẽ clone `debpalash/OmniVoice-Studio`, chạy setup API và cài thêm:
+Nghe thử thật:
 
-- `voxcpm>=2.0.3`
-- `kittentts`
-- `soundfile`
-
-Mặc định script cài OmniVoice vào thư mục `OmniVoice-Studio` cạnh app và cache model vào `.cache`.
-
-Nếu muốn dùng OmniVoice đã cài sẵn ở nơi khác, set biến môi trường trước khi chạy app:
-
-```bat
-set OMNIVOICE_STUDIO_DIR=H:\MMO View\OmniVoice-Studio
-set OMNIVOICE_CACHE_DIR=H:\MMO View\.cache
-run_app.bat
+```powershell
+.\.venv\Scripts\python.exe scripts\check_omnivoice_samples.py
 ```
 
-## Cách dùng
+Không dùng giọng người nổi tiếng hoặc người không cho phép. Có thể thêm reference voice hợp pháp trong OmniVoice Studio; profile sẽ tự xuất hiện trong danh sách app.
 
-1. Mở app.
-2. Dán link bài báo.
-3. Chọn thời lượng, nhịp cảnh và ngôn ngữ voice.
-4. Bấm `Tạo preview`.
-5. Xem preview trong app.
-6. Nếu ưng, bấm `Save video`; app sẽ hiện vị trí file MP4 đã lưu.
+## Test
 
-## Ghi chú
-
-- Không commit `.venv`, `.work`, `outputs`, `OmniVoice-Studio`, `.cache` hoặc model cache lên GitHub.
-- Lần đầu tạo voice VoxCPM2 có thể lâu vì phải tải model lớn.
-- Nếu GPU yếu hoặc VoxCPM2 không ổn định, thử set:
-
-```bat
-set OMNIVOICE_VOXCPM_DEVICE=cpu
+```powershell
+.\scripts\run_tests.ps1
+.\.venv\Scripts\python.exe scripts\run_e2e_fixture.py
 ```
+
+Xem thêm [cài Windows](docs/INSTALL_WINDOWS.md), [kiến trúc](docs/ARCHITECTURE.md), [OmniVoice](docs/OMNIVOICE_SETUP.md), [license media](docs/MEDIA_LICENSE.md) và [sửa lỗi](docs/TROUBLESHOOTING.md).

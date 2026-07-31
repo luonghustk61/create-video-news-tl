@@ -29,6 +29,9 @@ def _fit(draw, text: str, font, width: int) -> list[str]:
 def render_overlay(label: str, headline: str, output: Path) -> Path:
     output.parent.mkdir(parents=True, exist_ok=True)
     image = Image.new("RGBA", (1080, 1920), (0, 0, 0, 0))
+    if not label and not headline:
+        image.save(output)
+        return output
     draw = ImageDraw.Draw(image)
     label_font = _font(34, True)
     title_font = _font(58, True)

@@ -78,6 +78,18 @@
 - [x] Milestone 5 tests: `20 passed` total.
 - [x] FFmpeg smoke render passed with 1080×1920 video and AAC audio.
 
-## Milestone 6
+## Milestone 6 — Complete
 
-Pending end-to-end validation, documentation and final bug fixing.
+- [x] Required Windows, architecture, troubleshooting, OmniVoice and media-license docs.
+- [x] README rewritten with exact setup/start/test/model/voice/render commands.
+- [x] Repeated-article persistence migration fixed with composite fact primary key and legacy backup.
+- [x] Invalid upload, SSRF, Ollama health and OmniVoice health coverage.
+- [x] App-related Hugging Face/OmniVoice data (~15.09 GB) moved from C to D with junctions.
+- [x] Ollama model data (~8.95 GB on disk) moved from C to D with a compatibility junction.
+- [x] Full automated suite: `23 passed`.
+- [x] Local fixture E2E: article → facts → script → 6 scenes → graphics → mock consistent voice → ASS → MP4.
+- [x] E2E output: H.264 1080×1920 + AAC 48 kHz, 29.933 seconds, encoded with `h264_nvenc`.
+- [x] Flask app HTTP 200; OmniVoice health CUDA/RTX 3060; Ollama model remained available after migration.
+
+Browser-plugin visual automation could not attach its local webview. UI correctness was still checked by
+JavaScript syntax, Flask/API smoke tests and the rendered E2E frame; the app is live for manual inspection.

@@ -19,6 +19,16 @@ class OllamaClient:
         self.model = model
         self.timeout = timeout
 
+    def health(self) -> dict:
+        try:
+            with httpx.Client(timeout=min(self.timeout, 10)) as client:
+                response = client.get(f"{self.base_url}/api/tags")
+                response.raise_for_status()
+            names = [item.get("name", "") for item in response.json().get("models", [])]
+            return {"ok": True, "models": names, "selected": self.model}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "selected": self.model}
+
     def structured(self, system: str, user: str, schema: type[T]) -> T:
         payload = {
             "model": self.model,

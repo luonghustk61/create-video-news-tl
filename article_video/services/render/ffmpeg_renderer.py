@@ -68,8 +68,8 @@ class FFmpegRenderer:
         if not scene.audio_path.exists():
             raise FileNotFoundError(f"Thiếu voice: {scene.audio_path}")
         overlay = render_overlay(
-            scene.overlay_label,
-            scene.overlay_headline,
+            "" if scene.media_type == "graphic" else scene.overlay_label,
+            "" if scene.media_type == "graphic" else scene.overlay_headline,
             work_dir / "overlays" / f"{index:03d}.png",
         )
         output = work_dir / "segments" / f"{index:03d}.mp4"

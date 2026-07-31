@@ -13,7 +13,7 @@ from .models import ArticleDocument
 from .schemas import Fact, MediaCandidate, ScenePlan, ScriptDocument
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 class Database:
@@ -62,10 +62,11 @@ class Database:
                     FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
                 );
                 CREATE TABLE IF NOT EXISTS facts (
-                    id TEXT PRIMARY KEY, project_id TEXT NOT NULL, claim TEXT NOT NULL,
+                    id TEXT NOT NULL, project_id TEXT NOT NULL, claim TEXT NOT NULL,
                     source_quote TEXT NOT NULL, source_url TEXT NOT NULL, source_name TEXT,
                     source_type TEXT, paragraph_index INTEGER, entities_json TEXT NOT NULL,
                     confidence REAL NOT NULL, verification_status TEXT NOT NULL, created_at TEXT NOT NULL,
+                    PRIMARY KEY(project_id, id),
                     FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
                 );
                 CREATE TABLE IF NOT EXISTS script_versions (
@@ -136,6 +137,26 @@ class Database:
             if "error_message" not in project_columns:
                 db.execute(
                     "ALTER TABLE projects ADD COLUMN error_message TEXT NOT NULL DEFAULT ''"
+                )
+            fact_columns = db.execute("PRAGMA table_info(facts)").fetchall()
+            fact_primary_key = [
+                row["name"] for row in sorted(fact_columns, key=lambda row: row["pk"]) if row["pk"]
+            ]
+            if fact_primary_key == ["id"]:
+                db.executescript(
+                    """
+                    CREATE TABLE facts_v2_migration (
+                        id TEXT NOT NULL, project_id TEXT NOT NULL, claim TEXT NOT NULL,
+                        source_quote TEXT NOT NULL, source_url TEXT NOT NULL, source_name TEXT,
+                        source_type TEXT, paragraph_index INTEGER, entities_json TEXT NOT NULL,
+                        confidence REAL NOT NULL, verification_status TEXT NOT NULL,
+                        created_at TEXT NOT NULL, PRIMARY KEY(project_id, id),
+                        FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+                    );
+                    INSERT INTO facts_v2_migration SELECT * FROM facts;
+                    ALTER TABLE facts RENAME TO facts_legacy_v1;
+                    ALTER TABLE facts_v2_migration RENAME TO facts;
+                    """
                 )
             db.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)",
