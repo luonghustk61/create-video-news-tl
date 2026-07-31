@@ -15,6 +15,33 @@ from article_video.models import ArticleDocument
 USER_AGENT = "ArticleVideoTool/0.2 (+local-first; contact=local-user)"
 
 
+def _best_srcset(value: str) -> str:
+    best_url = ""
+    best_width = -1
+    for item in (value or "").split(","):
+        parts = item.strip().split()
+        if not parts:
+            continue
+        match = re.search(r"(\d+)", parts[1] if len(parts) > 1 else "")
+        width = int(match.group(1)) if match else 0
+        if width >= best_width:
+            best_url, best_width = parts[0], width
+    return best_url
+
+
+def _looks_like_content_image(url: str, width: int = 0, height: int = 0) -> bool:
+    value = url.lower()
+    if not url or value.startswith("data:") or value.endswith(".svg"):
+        return False
+    if width and height and (width < 480 or height < 270):
+        return False
+    return not re.search(
+        r"(?:^|[/_.-])(logo|icon|sprite|avatar|tracking|pixel|banner|ads?)(?:[/_.?-]|$)"
+        r"|(?:width|w)(?:35|40|85|112)(?:height|h)",
+        value,
+    )
+
+
 def _fetch_with_browser(url: str, timeout: int) -> tuple[str, str] | None:
     """Optional fallback. Browser binaries are never installed implicitly."""
     try:
@@ -82,26 +109,66 @@ def extract_article_html(html: str, url: str, raw_html_path: Path | None = None)
 
     images = []
     seen = set()
-    for image in soup.find_all("img")[:150]:
-        src = image.get("src") or image.get("data-src") or image.get("data-original")
+
+    def add_image(src: str, alt: str = "", caption: str = "", credit: str = "", priority: int = 0) -> None:
+        if not src:
+            return
+        absolute = urljoin(url, src)
+        if absolute in seen or not _looks_like_content_image(absolute):
+            return
+        seen.add(absolute)
+        images.append(
+            {
+                "url": absolute,
+                "alt": " ".join(alt.split()),
+                "caption": " ".join(caption.split()),
+                "credit": credit,
+                "priority": priority,
+            }
+        )
+
+    add_image(
+        _meta(soup, "og:image", "twitter:image", "twitter:image:src"),
+        title,
+        subtitle,
+        priority=100,
+    )
+    content_images = soup.select(
+        "article figure img, article img, main figure img, "
+        "[class*='article'] figure img, [class*='detail'] figure img, "
+        "[class*='content'] figure img"
+    )
+    all_images = list(dict.fromkeys([*content_images, *soup.find_all("img")[:200]]))
+    for image in all_images:
+        src = (
+            _best_srcset(image.get("srcset") or image.get("data-srcset") or "")
+            or image.get("data-original")
+            or image.get("data-src")
+            or image.get("data-lazy-src")
+            or image.get("src")
+        )
         if not src:
             continue
+        try:
+            width = int(re.sub(r"\D", "", str(image.get("width") or "0")) or 0)
+            height = int(re.sub(r"\D", "", str(image.get("height") or "0")) or 0)
+        except ValueError:
+            width = height = 0
         absolute = urljoin(url, src)
-        if absolute in seen:
+        if not _looks_like_content_image(absolute, width, height):
             continue
-        seen.add(absolute)
         caption_node = image.find_parent("figure")
         caption = ""
         if caption_node and caption_node.find("figcaption"):
             caption = caption_node.find("figcaption").get_text(" ", strip=True)
-        images.append(
-            {
-                "url": absolute,
-                "alt": image.get("alt", ""),
-                "caption": caption,
-                "credit": image.get("data-credit", ""),
-            }
+        add_image(
+            src,
+            image.get("alt", ""),
+            caption,
+            image.get("data-credit", ""),
+            priority=80 if image in content_images else 20,
         )
+    images.sort(key=lambda item: item.get("priority", 0), reverse=True)
 
     videos = []
     for node in soup.select("video, iframe[src]"):

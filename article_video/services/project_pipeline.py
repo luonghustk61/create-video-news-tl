@@ -121,7 +121,7 @@ class ProjectPipeline:
                     article,
                     facts,
                     root / "media" / "graphics",
-                    include_external=False,
+                    include_external=True,
                 )
                 self.database.replace_media_candidates(scene.id, candidates, approved)
                 media_log.append(

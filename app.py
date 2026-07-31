@@ -42,6 +42,7 @@ from article_video.services.tts.voice_registry import VoiceRegistry
 from article_video.services.upload_validator import validate_upload
 from article_video.services.render.ffmpeg_renderer import FFmpegRenderer
 from article_video.services.render.timeline_builder import build_timeline
+from article_video.services.visual_brief_generator import build_search_queries, meaningful_entities
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -2667,6 +2668,17 @@ def pronunciation_save():
 
 def _scene_model(scene_row: dict) -> ScenePlan:
     scene_metadata = json.loads(scene_row.get("metadata_json") or "{}")
+    entities = meaningful_entities(
+        [
+            scene_metadata.get("main_entity", ""),
+            *scene_metadata.get("secondary_entities", []),
+        ]
+    )
+    scene_metadata["main_entity"] = entities[0] if entities else ""
+    scene_metadata["secondary_entities"] = entities[1:]
+    search_queries = json.loads(scene_row.get("search_queries_json") or "[]")
+    if entities:
+        search_queries = build_search_queries(entities[0], scene_row.get("visual_brief", ""))
     return ScenePlan(
         **{
             **scene_metadata,
@@ -2676,7 +2688,7 @@ def _scene_model(scene_row: dict) -> ScenePlan:
                 "visual_brief", "status",
             )},
             "fact_ids": json.loads(scene_row.get("fact_ids_json") or "[]"),
-            "search_queries": json.loads(scene_row.get("search_queries_json") or "[]"),
+            "search_queries": search_queries,
         }
     )
 

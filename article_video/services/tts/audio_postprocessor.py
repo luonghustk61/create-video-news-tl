@@ -35,8 +35,10 @@ def postprocess_audio(source: Path, destination: Path) -> dict:
         [
             "ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(source),
             "-af",
-            "silenceremove=start_periods=1:start_silence=0.05:start_threshold=-48dB:"
-            "stop_periods=1:stop_silence=0.12:stop_threshold=-48dB,"
+            "silenceremove=start_periods=1:start_silence=0.05:start_threshold=-48dB,"
+            "areverse,"
+            "silenceremove=start_periods=1:start_silence=0.12:start_threshold=-48dB,"
+            "areverse,"
             "highpass=f=70,acompressor=threshold=-18dB:ratio=2.2:attack=8:release=90,"
             "loudnorm=I=-16:TP=-1.5:LRA=9,alimiter=limit=0.95",
             "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(destination),

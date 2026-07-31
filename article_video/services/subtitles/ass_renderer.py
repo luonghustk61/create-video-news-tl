@@ -26,15 +26,32 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: News,Arial,54,&H00FFFFFF,&H0000D7FF,&H00101820,&H90000000,-1,0,0,0,100,100,0,0,1,4,1,2,70,70,170,1
+Style: News,Arial,58,&H00FFFFFF,&H00FFFFFF,&H00000000,&H50000000,-1,0,0,0,100,100,0,0,3,5,0,2,72,72,270,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
-    lines = [
-        f"Dialogue: 0,{_time(cue['start_time'])},{_time(cue['end_time'])},News,,0,0,0,,{_escape(cue['text'])}"
-        for cue in cues
-        if cue["end_time"] > cue["start_time"]
-    ]
+    lines: list[str] = []
+    for cue in cues:
+        start = float(cue["start_time"])
+        end = float(cue["end_time"])
+        words = str(cue["text"]).split()
+        if end <= start or not words:
+            continue
+        lines.append(f"; Original: {_escape(str(cue['text']))}")
+        word_duration = (end - start) / len(words)
+        for index in range(len(words)):
+            highlighted = []
+            for word_index, word in enumerate(words):
+                escaped = _escape(word)
+                if word_index == index:
+                    escaped = r"{\c&H001C9FFF&}" + escaped + r"{\c&H00FFFFFF&}"
+                highlighted.append(escaped)
+            event_start = start + index * word_duration
+            event_end = start + (index + 1) * word_duration
+            lines.append(
+                f"Dialogue: 0,{_time(event_start)},{_time(event_end)},News,,0,0,0,,"
+                + " ".join(highlighted)
+            )
     output_path.write_text(header + "\n".join(lines) + "\n", encoding="utf-8-sig")
     return output_path

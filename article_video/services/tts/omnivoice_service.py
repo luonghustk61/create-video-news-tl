@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -113,21 +114,31 @@ class OmniVoiceService(TTSService):
         clean_text = " ".join(text.split())
         if not clean_text:
             raise ValueError("Không có nội dung để tạo voice")
+        words = re.findall(r"\b[\wÀ-ỹ'-]+\b", clean_text, re.UNICODE)
+        words_per_second = 3.0 if language.startswith("vi") else 2.85
+        punctuation_pause = 0.12 * len(re.findall(r"[,;:.!?]", clean_text))
+        target_duration = max(
+            1.35,
+            min(9.0, len(words) / words_per_second + 0.25 + punctuation_pause),
+        )
         digest = hashlib.sha256(
-            f"{clean_text}|{voice_id}|{language}|{seed}|v2".encode("utf-8")
+            f"{clean_text}|{voice_id}|{language}|{seed}|duration-v3".encode("utf-8")
         ).hexdigest()
         cached = self.cache_dir / f"{digest}.wav"
         if cached.exists():
             probe = probe_audio(cached)
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(cached, output_path)
-            return {**probe, "cached": True, "voice_id": voice_id, "seed": seed}
+            if float(probe["duration"]) >= target_duration * 0.5:
+                output_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(cached, output_path)
+                return {**probe, "cached": True, "voice_id": voice_id, "seed": seed}
+            cached.unlink(missing_ok=True)
         self.ensure_backend()
         raw = self.cache_dir / f"{digest}.raw.wav"
         payload = {
             "text": clean_text,
             "speed": 1.0,
             "language": "vi" if language.startswith("vi") else "en",
+            "duration": round(target_duration, 3),
             "seed": seed,
             "denoise": True,
             "num_step": 16,
@@ -156,6 +167,12 @@ class OmniVoiceService(TTSService):
                 raw.write_bytes(response.content)
                 probe_audio(raw)
                 result = postprocess_audio(raw, cached)
+                if float(result["duration"]) < target_duration * 0.5:
+                    cached.unlink(missing_ok=True)
+                    raise RuntimeError(
+                        "No audio was received: thời lượng voice ngắn bất thường "
+                        f"({result['duration']:.2f}s, cần khoảng {target_duration:.2f}s)"
+                    )
                 output_path.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(cached, output_path)
                 raw.unlink(missing_ok=True)

@@ -42,6 +42,24 @@ def test_ass_generation_uses_real_timeline(tmp_path):
     assert "Style: News" in content
 
 
+def test_audio_postprocess_keeps_internal_silence(tmp_path):
+    source = tmp_path / "speech-with-pause.wav"
+    rate = 24000
+    samples = []
+    for index in range(rate // 2):
+        samples.append(int(7000 * math.sin(2 * math.pi * 330 * index / rate)))
+    samples.extend([0] * (rate // 2))
+    for index in range(rate // 2):
+        samples.append(int(7000 * math.sin(2 * math.pi * 440 * index / rate)))
+    with wave.open(str(source), "wb") as output:
+        output.setnchannels(1)
+        output.setsampwidth(2)
+        output.setframerate(rate)
+        output.writeframes(b"".join(struct.pack("<h", sample) for sample in samples))
+    result = postprocess_audio(source, tmp_path / "processed.wav")
+    assert result["duration"] > 1.35
+
+
 def test_voice_registry_and_omnivoice_health_are_safe():
     voices = VoiceRegistry().list_profiles()
     assert any(item["id"] == "default" for item in voices)

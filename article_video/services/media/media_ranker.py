@@ -41,8 +41,22 @@ def score_candidate(candidate: MediaCandidate, scene: ScenePlan, auto_safe: bool
     license_penalty = 20 if auto_safe and (
         not candidate.license_name or "review required" in candidate.license_name.lower()
     ) else 0
+    specific_title = candidate.title.strip()
+    specificity_bonus = (
+        18
+        if scene.main_entity
+        and scene.main_entity.lower() in specific_title.lower()
+        and 4 <= len(specific_title.split()) <= 24
+        else 0
+    )
     candidate.final_score = round(
-        max(0, 0.65 * candidate.semantic_score + 0.35 * candidate.metadata_score - license_penalty),
+        max(
+            0,
+            0.65 * candidate.semantic_score
+            + 0.35 * candidate.metadata_score
+            + specificity_bonus
+            - license_penalty,
+        ),
         2,
     )
     if scene.main_entity and scene.main_entity.lower() not in metadata:

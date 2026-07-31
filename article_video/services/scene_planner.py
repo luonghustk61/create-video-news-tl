@@ -24,7 +24,18 @@ def _split_for_scene(sentence: ScriptSentence, maximum: float, pace: str) -> lis
         for part in re.split(r"(?<=[,;:])\s+|\s+(?:nhưng|và|but|while)\s+", sentence.display_text)
         if part.strip()
     ]
-    return clauses if len(clauses) > 1 else [sentence.display_text]
+    if len(clauses) <= 1:
+        return [sentence.display_text]
+    merged: list[str] = []
+    for clause in clauses:
+        if merged and len(clause.split()) < 6:
+            merged[-1] = f"{merged[-1]} {clause}".strip()
+        else:
+            merged.append(clause)
+    if len(merged) > 1 and len(merged[0].split()) < 6:
+        merged[1] = f"{merged[0]} {merged[1]}".strip()
+        merged.pop(0)
+    return merged
 
 
 def plan_scenes(

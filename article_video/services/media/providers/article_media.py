@@ -24,12 +24,16 @@ class ArticleMediaProvider(MediaProvider):
                 original_url=str(item.get("url", "")),
                 source_page_url=self.article.canonical_url,
                 source_domain=urlparse(self.article.canonical_url).netloc,
-                title=self.article.title,
+                title=(
+                    str(item.get("caption") or item.get("alt") or "")
+                    or (self.article.title if int(item.get("priority", 0)) >= 100 else "")
+                ),
                 caption=str(item.get("caption", "")),
                 alt_text=str(item.get("alt", "")),
                 credit=str(item.get("credit", "")),
                 license_name="Article source — review required",
-                validation_notes="Media extracted from the source article.",
+                metadata_score=float(item.get("priority", 0)),
+                validation_notes="Media extracted from the source article; editorial use requires review.",
             )
             for item in self.article.images[:limit]
             if item.get("url")

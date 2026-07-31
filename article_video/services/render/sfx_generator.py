@@ -33,7 +33,16 @@ def generate_sfx(directory: Path) -> dict[str, Path]:
         t = index / rate
         envelope = math.exp(-7 * t)
         ting.append(0.18 * envelope * (math.sin(2 * math.pi * 1150 * t) + 0.4 * math.sin(2 * math.pi * 2300 * t)))
+    pop = []
+    for index in range(round(rate * 0.22)):
+        t = index / rate
+        envelope = math.exp(-18 * t)
+        pop.append(
+            0.24 * envelope
+            * (math.sin(2 * math.pi * 180 * t) + 0.35 * math.sin(2 * math.pi * 760 * t))
+        )
     return {
         "swoosh": _write(directory / "swoosh.wav", swoosh),
         "ting": _write(directory / "ting.wav", ting),
+        "pop": _write(directory / "pop.wav", pop),
     }
