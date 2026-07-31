@@ -68,6 +68,24 @@ voice_jobs: dict[str, dict] = {}
 edge_voice_cache: dict[str, list[dict]] = {}
 project_database = Database()
 
+ENGLISH_VOICE_LIMIT = 32
+ENGLISH_LOCALE_NAMES = {
+    "en-AU": "Úc",
+    "en-CA": "Canada",
+    "en-GB": "Anh",
+    "en-HK": "Hong Kong",
+    "en-IE": "Ireland",
+    "en-IN": "Ấn Độ",
+    "en-KE": "Kenya",
+    "en-NG": "Nigeria",
+    "en-NZ": "New Zealand",
+    "en-PH": "Philippines",
+    "en-SG": "Singapore",
+    "en-TZ": "Tanzania",
+    "en-US": "Mỹ",
+    "en-ZA": "Nam Phi",
+}
+
 OMNIVOICE_BASE_URL = os.environ.get("OMNIVOICE_BASE_URL", "http://127.0.0.1:3900").rstrip("/")
 OMNIVOICE_VI_VOICE = os.environ.get("OMNIVOICE_VI_VOICE", "default")
 OMNIVOICE_UK_VOICE = os.environ.get("OMNIVOICE_UK_VOICE", "default")
@@ -1511,19 +1529,44 @@ def edge_voices_for_locale(locale: str) -> list[dict]:
     voices = asyncio.run(edge_tts.list_voices())
     items = []
     for voice in voices:
-        if voice.get("Locale") != locale:
+        voice_locale = str(voice.get("Locale") or "")
+        if locale.startswith("en-"):
+            if not voice_locale.startswith("en-"):
+                continue
+        elif voice_locale != locale:
             continue
         short_name = voice.get("ShortName") or voice.get("Name")
         if not short_name:
             continue
         items.append({
             "id": short_name,
-            "name": short_name.replace(f"{locale}-", "").replace("Neural", ""),
+            "name": short_name.replace(f"{voice_locale}-", "").replace("Neural", ""),
             "gender": voice.get("Gender", ""),
-            "locale": locale,
+            "locale": voice_locale,
+            "region": ENGLISH_LOCALE_NAMES.get(voice_locale, voice_locale),
+            "engine": "edge",
+            "natural": True,
         })
+    if locale.startswith("en-"):
+        locale_order = [
+            locale, "en-GB", "en-US", "en-AU", "en-CA", "en-NZ", "en-IE",
+            "en-SG", "en-IN", "en-ZA", "en-HK", "en-PH", "en-NG", "en-KE", "en-TZ",
+        ]
+        rank = {item_locale: index for index, item_locale in enumerate(dict.fromkeys(locale_order))}
+        items.sort(key=lambda item: (rank.get(item["locale"], 999), item["gender"] != "Female", item["name"]))
+        items = items[:ENGLISH_VOICE_LIMIT]
     edge_voice_cache[locale] = items
     return items
+
+
+def validated_voice_id(value: object) -> str:
+    """Keep the engine namespace while rejecting values that cannot be a known voice ID."""
+    voice_id = normalize_text(str(value or ""))[:96]
+    if re.fullmatch(r"omnivoice:[A-Za-z0-9_.-]{1,80}", voice_id):
+        return voice_id
+    if re.fullmatch(r"[a-z]{2}-[A-Z]{2}-[A-Za-z0-9]+(?:Multilingual)?Neural", voice_id):
+        return voice_id
+    return ""
 
 
 def search_wikipedia_entity_images(query: str, limit: int = 8) -> list[dict]:
@@ -1995,6 +2038,21 @@ def create_scene_voice_audio(scenes: list[dict], output_path: Path, language: st
     return True
 
 
+def create_selected_scene_voice_audio(scenes: list[dict], output_path: Path,
+                                      language: str, job_id: str, voice_id: str,
+                                      voice_preview_id: str = "") -> bool:
+    """Route namespaced OmniVoice IDs and Edge IDs to their matching engine."""
+    if voice_id.startswith("omnivoice:"):
+        return create_scene_voice_audio(
+            scenes, output_path, language, job_id, voice_preview_id
+        )
+    if voice_id:
+        return create_edge_scene_voice_audio(scenes, output_path, voice_id, job_id)
+    return create_scene_voice_audio(
+        scenes, output_path, language, job_id, voice_preview_id
+    )
+
+
 def probe_media_duration(path: Path) -> float | None:
     try:
         result = subprocess.run(
@@ -2204,7 +2262,7 @@ def process_job(job_id: str, payload: dict) -> None:
         use_web_search = bool(payload.get("websearch", True))
         style = payload.get("style", "engaging") if payload.get("style") in {"faithful", "engaging", "fun"} else "engaging"
         voice_preview_id = re.sub(r"[^a-f0-9]", "", str(payload.get("voice_preview_id", "")))[:32]
-        voice_id = re.sub(r"[^A-Za-z0-9-]", "", str(payload.get("voice_id", "")))[:80]
+        voice_id = validated_voice_id(payload.get("voice_id", ""))
 
         update_job(job_id, status="running", stage="Đang đọc bài báo", progress=6, message="Bắt đầu lấy nội dung bài báo")
         article = extract_article(url)
@@ -2259,7 +2317,7 @@ def process_job(job_id: str, payload: dict) -> None:
         use_web_search = bool(payload.get("websearch", True))
         style = payload.get("style", "engaging") if payload.get("style") in {"faithful", "engaging", "fun"} else "engaging"
         voice_preview_id = re.sub(r"[^a-f0-9]", "", str(payload.get("voice_preview_id", "")))[:32]
-        voice_id = re.sub(r"[^A-Za-z0-9-]", "", str(payload.get("voice_id", "")))[:80]
+        voice_id = validated_voice_id(payload.get("voice_id", ""))
 
         update_job(job_id, status="running", stage="Đang đọc bài báo", progress=6, message="Bắt đầu lấy nội dung bài báo")
         article = extract_article(url)
@@ -2284,11 +2342,11 @@ def process_job(job_id: str, payload: dict) -> None:
         if use_voice:
             audio_path = job_dir / "voice.wav"
             voice_label = "giọng UK English" if language == "en" else "giọng tiếng Việt"
-            update_job(job_id, stage="Đang tạo giọng đọc", progress=34, message=f"Tạo {voice_label} bằng OmniVoice")
-            if voice_id:
-                create_edge_scene_voice_audio(scenes, audio_path, voice_id, job_id)
-            else:
-                create_scene_voice_audio(scenes, audio_path, language, job_id, voice_preview_id)
+            voice_engine = "OmniVoice" if voice_id.startswith("omnivoice:") else "Edge Neural"
+            update_job(job_id, stage="Đang tạo giọng đọc", progress=34, message=f"Tạo {voice_label} bằng {voice_engine}")
+            create_selected_scene_voice_audio(
+                scenes, audio_path, language, job_id, voice_id, voice_preview_id
+            )
             script_text = ". ".join(scene["voice_text"] for scene in scenes)
             measured_duration = None
             if measured_duration:
@@ -2848,7 +2906,16 @@ def voice_list():
                 "natural": True,
             }
         )
-    return jsonify({"locale": locale, "voices": omnivoice_profiles + voices})
+    combined = omnivoice_profiles + voices
+    return jsonify({
+        "locale": locale,
+        "voices": combined,
+        "edge_voice_count": len(voices),
+        "message": (
+            f"Có {len(voices)} giọng English Neural để nghe thử."
+            if locale.startswith("en-") else f"Có {len(combined)} giọng để nghe thử."
+        ),
+    })
 
 
 @app.get("/api/omnivoice/health")
@@ -3005,7 +3072,9 @@ def project_render_file(job_id: str):
 def voice_preview():
     payload = request.get_json(force=True, silent=True) or {}
     locale = payload.get("locale", "vi-VN")
-    voice_id = normalize_text(payload.get("voice_id", ""))
+    voice_id = validated_voice_id(payload.get("voice_id", ""))
+    if not voice_id:
+        return jsonify({"error": "Voice ID không hợp lệ; hãy tải lại danh sách và chọn một giọng."}), 400
     if voice_id.startswith("omnivoice:"):
         language = "vi" if locale.startswith("vi-") else "en"
         default_text = (

@@ -306,15 +306,28 @@ async function loadVoices() {
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "Không tải được danh sách voice");
     voiceChoice.innerHTML = "";
+    let currentGroup = null;
+    let groupElement = voiceChoice;
     for (const voice of data.voices) {
+      const groupName = voice.engine === "omnivoice"
+        ? "OmniVoice local"
+        : voice.locale?.startsWith("en-")
+          ? `English — ${voice.region || voice.locale}`
+          : "Tiếng Việt — Neural";
+      if (groupName !== currentGroup) {
+        currentGroup = groupName;
+        groupElement = document.createElement("optgroup");
+        groupElement.label = groupName;
+        voiceChoice.appendChild(groupElement);
+      }
       const option = document.createElement("option");
       option.value = voice.id;
       const gender = voice.gender === "Female" ? "Nữ" : voice.gender === "Male" ? "Nam" : voice.gender;
-      option.textContent = `${voice.name} — ${gender}`;
-      voiceChoice.appendChild(option);
+      option.textContent = `${voice.name} — ${gender}${voice.region ? ` — ${voice.region}` : ""}`;
+      groupElement.appendChild(option);
     }
     voicePreviewStatus.textContent = data.voices.length
-      ? `Có ${data.voices.length} giọng tự nhiên. Chọn một giọng rồi nghe thử.`
+      ? `${data.message || `Có ${data.voices.length} giọng tự nhiên.`} Chọn một giọng rồi bấm Nghe thử voice.`
       : "Quốc gia này chưa có voice khả dụng.";
   } catch (error) {
     voiceChoice.innerHTML = "<option>Không tải được voice</option>";
