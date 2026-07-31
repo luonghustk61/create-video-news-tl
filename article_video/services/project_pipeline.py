@@ -19,6 +19,7 @@ from .script_repair import repair_script
 from .script_writer import write_script
 from .scene_planner import plan_scenes
 from .subtitles.subtitle_builder import build_subtitle_cues
+from .media.media_pipeline import MediaPipeline
 
 
 class ProjectPipeline:
@@ -109,6 +110,28 @@ class ProjectPipeline:
             self.database.save_subtitle_cues(subtitle_cues)
             self._write_json(root / "logs" / "scene_plan.json", [scene.model_dump() for scene in scenes])
             self._write_json(root / "logs" / "subtitles.json", subtitle_cues)
+            media_pipeline = MediaPipeline(
+                float(self.config["media"]["auto_accept_score"]),
+                float(self.config["media"]["manual_review_score"]),
+            )
+            media_log = []
+            for scene in scenes:
+                candidates, approved = media_pipeline.select_or_graphic(
+                    scene,
+                    article,
+                    facts,
+                    root / "media" / "graphics",
+                    include_external=False,
+                )
+                self.database.replace_media_candidates(scene.id, candidates, approved)
+                media_log.append(
+                    {
+                        "scene_id": scene.id,
+                        "selected_id": approved.id,
+                        "candidates": [item.model_dump() for item in candidates],
+                    }
+                )
+            self._write_json(root / "logs" / "media_candidates.json", media_log)
             bundle = self.database.project_bundle(project_id) or {}
             bundle["warnings"] = article.warnings + fact_result.warnings
             return bundle

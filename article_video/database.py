@@ -291,6 +291,55 @@ class Database:
                     ),
                 )
 
+    def replace_media_candidates(
+        self,
+        scene_id: str,
+        candidates: list[MediaCandidate],
+        approved: MediaCandidate | None = None,
+    ) -> None:
+        with self.connect() as db:
+            db.execute("DELETE FROM media_candidates WHERE scene_id=?", (scene_id,))
+            for item in candidates:
+                db.execute(
+                    """INSERT INTO media_candidates (
+                       id, scene_id, media_type, original_url, local_path, source_page_url,
+                       source_domain, title, caption, alt_text, credit, license_name,
+                       license_url, width, height, date_context, metadata_score, semantic_score,
+                       vision_score, final_score, validation_notes, approved, manually_selected,
+                       metadata_json
+                    ) VALUES (
+                       ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                    )""",
+                    (
+                        item.id, item.scene_id, item.media_type, item.original_url,
+                        item.local_path, item.source_page_url, item.source_domain,
+                        item.title, item.caption, item.alt_text, item.credit,
+                        item.license_name, item.license_url, item.width, item.height,
+                        item.date_context, item.metadata_score, item.semantic_score,
+                        item.vision_score, item.final_score, item.validation_notes,
+                        int(item.approved), int(item.manually_selected), "{}",
+                    ),
+                )
+            if approved:
+                db.execute(
+                    """
+                    INSERT INTO approved_media
+                      (id, scene_id, media_candidate_id, locked, approved_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(scene_id) DO UPDATE SET
+                      media_candidate_id=excluded.media_candidate_id,
+                      locked=excluded.locked,
+                      approved_at=excluded.approved_at
+                    """,
+                    (
+                        uuid.uuid4().hex,
+                        scene_id,
+                        approved.id,
+                        int(approved.manually_selected),
+                        self._now(),
+                    ),
+                )
+
     def save_pronunciation(self, language: str, display_text: str, speech_text: str) -> None:
         now = self._now()
         with self.connect() as db:
@@ -316,6 +365,41 @@ class Database:
     def list_projects(self) -> list[dict[str, Any]]:
         with self.connect() as db:
             return [dict(row) for row in db.execute("SELECT * FROM projects ORDER BY updated_at DESC")]
+
+    def project_id_for_scene(self, scene_id: str) -> str | None:
+        with self.connect() as db:
+            row = db.execute("SELECT project_id FROM scenes WHERE id=?", (scene_id,)).fetchone()
+            return str(row["project_id"]) if row else None
+
+    def select_media(self, scene_id: str, candidate_id: str, locked: bool = True) -> bool:
+        with self.connect() as db:
+            candidate = db.execute(
+                "SELECT id FROM media_candidates WHERE id=? AND scene_id=?",
+                (candidate_id, scene_id),
+            ).fetchone()
+            if not candidate:
+                return False
+            db.execute(
+                """
+                INSERT INTO approved_media(id, scene_id, media_candidate_id, locked, approved_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(scene_id) DO UPDATE SET
+                  media_candidate_id=excluded.media_candidate_id,
+                  locked=excluded.locked,
+                  approved_at=excluded.approved_at
+                """,
+                (uuid.uuid4().hex, scene_id, candidate_id, int(locked), self._now()),
+            )
+            db.execute(
+                "UPDATE media_candidates SET approved=(id=?), manually_selected=(id=?) WHERE scene_id=?",
+                (candidate_id, candidate_id, scene_id),
+            )
+            return True
+
+    def media_candidate(self, candidate_id: str) -> dict[str, Any] | None:
+        with self.connect() as db:
+            row = db.execute("SELECT * FROM media_candidates WHERE id=?", (candidate_id,)).fetchone()
+            return dict(row) if row else None
 
     def project_bundle(self, project_id: str) -> dict[str, Any] | None:
         with self.connect() as db:
@@ -349,6 +433,19 @@ class Database:
                     (project_id,),
                 )
             ]
+            media = [
+                dict(row)
+                for row in db.execute(
+                    """
+                    SELECT mc.*, CASE WHEN am.media_candidate_id=mc.id THEN 1 ELSE 0 END selected
+                    FROM media_candidates mc
+                    JOIN scenes s ON s.id=mc.scene_id
+                    LEFT JOIN approved_media am ON am.scene_id=mc.scene_id
+                    WHERE s.project_id=? ORDER BY s.order_index, mc.final_score DESC
+                    """,
+                    (project_id,),
+                )
+            ]
             return {
                 "project": dict(project),
                 "article": dict(article) if article else None,
@@ -356,4 +453,5 @@ class Database:
                 "script": script,
                 "scenes": scenes,
                 "subtitles": subtitles,
+                "media": media,
             }

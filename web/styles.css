@@ -480,6 +480,26 @@ pre {
 .storyboard-card h3 { margin: 5px 0; }
 .storyboard-card p { margin: 7px 0; color: #c7d0da; }
 .storyboard-meta { color: #63e5e8; font-size: 13px; }
+.scene-media {
+  width: min(100%, 360px);
+  max-height: 420px;
+  object-fit: cover;
+  border: 1px solid #303843;
+  border-radius: 8px;
+  background: #0b0f13;
+}
+.media-placeholder {
+  display: grid;
+  place-items: center;
+  width: min(100%, 360px);
+  height: 180px;
+  border: 1px dashed #46515d;
+  border-radius: 8px;
+  color: #8f9ba7;
+}
+.media-source { font-size: 12px; color: #91a0ad !important; }
+.scene-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.upload-label { display: inline-flex; align-items: center; cursor: pointer; }
 .pronunciation-editor {
   display: grid;
   grid-template-columns: 1.2fr 1.2fr auto;

@@ -74,14 +74,30 @@ function showAnalysis(bundle) {
       <p>${escapeHtml(sentence.speech_text)}</p>
       <small>Facts: ${jsonList(sentence.fact_ids_json).map(escapeHtml).join(", ")} · Audit: ${escapeHtml(sentence.audit_status)}</small>
     </article>`).join("");
+  const mediaByScene = new Map();
+  for (const item of (bundle.media || [])) {
+    if (!mediaByScene.has(item.scene_id) || item.selected) mediaByScene.set(item.scene_id, item);
+  }
   const sceneCards = (bundle.scenes || []).map((scene, index) => {
     const queries = jsonList(scene.search_queries_json);
+    const media = mediaByScene.get(scene.id);
+    const mediaUrl = media ? (media.local_path ? `/project-media/${media.id}` : media.original_url) : "";
+    const mediaPreview = !mediaUrl ? '<div class="media-placeholder">Chưa có media</div>'
+      : media.media_type === "video"
+        ? `<video class="scene-media" src="${escapeHtml(mediaUrl)}" controls></video>`
+        : `<img class="scene-media" src="${escapeHtml(mediaUrl)}" alt="${escapeHtml(media.title)}" />`;
     return `<article class="storyboard-card">
       <div class="storyboard-number">${index + 1}</div>
       <div>
         <div class="storyboard-meta">${Number(scene.duration).toFixed(1)} giây · ${escapeHtml(scene.status)}</div>
         <h3>${escapeHtml(scene.overlay_label)} — ${escapeHtml(scene.overlay_headline)}</h3>
+        ${mediaPreview}
+        <p class="media-source">Điểm: ${media ? Number(media.final_score).toFixed(0) : "—"} · Nguồn: ${escapeHtml(media?.source_domain || "—")} · License: ${escapeHtml(media?.license_name || "—")}</p>
         <p>${escapeHtml(scene.voice_text)}</p>
+        <div class="scene-actions">
+          <button class="secondary media-search-button" data-project="${escapeHtml(project.id)}" data-scene="${escapeHtml(scene.id)}" type="button">Tìm lại</button>
+          <label class="secondary upload-label">Tải ảnh/video lên<input class="media-upload-input" data-project="${escapeHtml(project.id)}" data-scene="${escapeHtml(scene.id)}" type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime" hidden /></label>
+        </div>
         <details><summary>Lời đọc và truy vấn hình ảnh</summary>
           <p><strong>Speech:</strong> ${escapeHtml(scene.speech_text)}</p>
           <p><strong>Subtitle:</strong> ${escapeHtml(scene.subtitle_text)}</p>
@@ -114,6 +130,36 @@ function showAnalysis(bundle) {
     const data = await response.json();
     document.querySelector("#pronunciationMessage").textContent =
       response.ok ? "Đã lưu. Các lần tạo speech tiếp theo sẽ dùng cách đọc này." : data.error;
+  });
+  storyboardTab.querySelectorAll(".media-search-button").forEach(item => {
+    item.addEventListener("click", async () => {
+      item.disabled = true;
+      item.textContent = "Đang tìm…";
+      const response = await fetch(`/api/projects/${item.dataset.project}/scenes/${item.dataset.scene}/media/search`, { method: "POST" });
+      const data = await response.json();
+      if (!response.ok) {
+        item.textContent = data.error || "Tìm lỗi";
+        item.disabled = false;
+        return;
+      }
+      const refreshed = await fetch(`/api/projects/${item.dataset.project}`).then(value => value.json());
+      showAnalysis(refreshed);
+    });
+  });
+  storyboardTab.querySelectorAll(".media-upload-input").forEach(input => {
+    input.addEventListener("change", async () => {
+      if (!input.files.length) return;
+      const body = new FormData();
+      body.append("file", input.files[0]);
+      const response = await fetch(`/api/projects/${input.dataset.project}/scenes/${input.dataset.scene}/media/upload`, { method: "POST", body });
+      const data = await response.json();
+      if (!response.ok) {
+        window.alert(data.error || "Upload lỗi");
+        return;
+      }
+      const refreshed = await fetch(`/api/projects/${input.dataset.project}`).then(value => value.json());
+      showAnalysis(refreshed);
+    });
   });
 }
 

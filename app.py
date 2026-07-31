@@ -26,11 +26,17 @@ import requests
 from bs4 import BeautifulSoup
 from flask import Flask, jsonify, request, send_from_directory
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps, ImageStat
+from werkzeug.utils import secure_filename
 
 from article_video.database import Database
+from article_video.models import ArticleDocument
+from article_video.schemas import Fact, MediaCandidate, ScenePlan
 from article_video.security import UnsafeUrlError
+from article_video.config import load_config, resolve_project_path
+from article_video.services.media.media_pipeline import MediaPipeline
 from article_video.services.project_pipeline import ProjectPipeline
 from article_video.services.pronunciation_dictionary import PronunciationDictionary
+from article_video.services.upload_validator import validate_upload
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -2651,6 +2657,149 @@ def pronunciation_save():
         return jsonify({"saved": True, "entries": dictionary.entries})
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
+
+
+def _bundle_models(project_id: str, scene_id: str):
+    bundle = project_database.project_bundle(project_id)
+    if not bundle:
+        raise ValueError("Không tìm thấy dự án")
+    scene_row = next((item for item in bundle["scenes"] if item["id"] == scene_id), None)
+    if not scene_row:
+        raise ValueError("Không tìm thấy cảnh")
+    scene_metadata = json.loads(scene_row.get("metadata_json") or "{}")
+    scene = ScenePlan(
+        **{
+            **scene_metadata,
+            **{key: scene_row[key] for key in (
+                "id", "order_index", "start_time", "end_time", "duration", "voice_text",
+                "speech_text", "subtitle_text", "overlay_label", "overlay_headline",
+                "visual_brief", "status",
+            )},
+            "fact_ids": json.loads(scene_row.get("fact_ids_json") or "[]"),
+            "search_queries": json.loads(scene_row.get("search_queries_json") or "[]"),
+        }
+    )
+    article_row = bundle["article"]
+    article_metadata = json.loads(article_row.get("metadata_json") or "{}")
+    article = ArticleDocument(
+        url=bundle["project"]["source_url"],
+        canonical_url=article_row["canonical_url"],
+        publisher=article_row["publisher"],
+        title=article_row["title"],
+        subtitle=article_row["subtitle"],
+        author=article_row["author"],
+        published_at=article_row["published_at"],
+        updated_at=article_row["updated_at"],
+        paragraphs=[part for part in (article_row["body"] or "").split("\n\n") if part],
+        warnings=json.loads(article_row.get("warnings_json") or "[]"),
+        **article_metadata,
+    )
+    facts = [
+        Fact(
+            id=item["id"],
+            claim=item["claim"],
+            source_quote=item["source_quote"],
+            source_url=item["source_url"],
+            source_name=item["source_name"],
+            source_type=item["source_type"],
+            paragraph_index=item["paragraph_index"],
+            entities=json.loads(item.get("entities_json") or "[]"),
+            confidence=item["confidence"],
+            verification_status=item["verification_status"],
+        )
+        for item in bundle["facts"]
+    ]
+    return bundle, scene, article, facts
+
+
+@app.post("/api/projects/<project_id>/scenes/<scene_id>/media/search")
+def search_scene_media(project_id: str, scene_id: str):
+    try:
+        _, scene, article, facts = _bundle_models(project_id, scene_id)
+        config = load_config()
+        project_root = (
+            resolve_project_path(config, config["app"]["projects_dir"]) / project_id
+        )
+        candidates, approved = MediaPipeline(
+            config["media"]["auto_accept_score"],
+            config["media"]["manual_review_score"],
+        ).select_or_graphic(
+            scene,
+            article,
+            facts,
+            project_root / "media" / "graphics",
+            include_external=True,
+        )
+        project_database.replace_media_candidates(scene_id, candidates, approved)
+        return jsonify(
+            {
+                "selected_id": approved.id,
+                "candidates": [item.model_dump() for item in candidates],
+            }
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except Exception as exc:
+        return jsonify({"error": f"Không tìm lại được media: {shorten(str(exc), 220)}"}), 500
+
+
+@app.post("/api/projects/<project_id>/scenes/<scene_id>/media/upload")
+def upload_scene_media(project_id: str, scene_id: str):
+    upload = request.files.get("file")
+    if not upload or not upload.filename:
+        return jsonify({"error": "Chưa chọn file"}), 400
+    try:
+        _bundle_models(project_id, scene_id)
+        config = load_config()
+        upload_dir = (
+            resolve_project_path(config, config["app"]["projects_dir"])
+            / project_id / "media" / "uploads"
+        )
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        filename = secure_filename(upload.filename)
+        suffix = Path(filename).suffix.lower()
+        path = upload_dir / f"{uuid.uuid4().hex}{suffix}"
+        upload.save(path)
+        media_type = validate_upload(path)
+        item = MediaCandidate(
+            id=uuid.uuid4().hex,
+            scene_id=scene_id,
+            media_type=media_type,
+            local_path=str(path),
+            source_domain="local-upload",
+            title=filename,
+            license_name="User supplied",
+            final_score=100,
+            approved=True,
+            manually_selected=True,
+            validation_notes="Uploaded and manually selected by user.",
+        )
+        project_database.replace_media_candidates(scene_id, [item], item)
+        return jsonify(item.model_dump())
+    except ValueError as exc:
+        if "path" in locals():
+            path.unlink(missing_ok=True)
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.post("/api/scenes/<scene_id>/media/<candidate_id>/select")
+def select_scene_media(scene_id: str, candidate_id: str):
+    if not project_database.select_media(scene_id, candidate_id):
+        return jsonify({"error": "Không tìm thấy media cho cảnh"}), 404
+    return jsonify({"selected": True, "scene_id": scene_id, "candidate_id": candidate_id})
+
+
+@app.get("/project-media/<candidate_id>")
+def project_media_file(candidate_id: str):
+    item = project_database.media_candidate(candidate_id)
+    if not item or not item.get("local_path"):
+        return jsonify({"error": "Không tìm thấy file media"}), 404
+    config = load_config()
+    storage_root = Path(config["storage"]["root"]).resolve()
+    path = Path(item["local_path"]).resolve()
+    if storage_root not in path.parents or not path.exists():
+        return jsonify({"error": "Đường dẫn media không hợp lệ"}), 404
+    return send_from_directory(path.parent, path.name, as_attachment=False)
 
 
 @app.get("/api/voices")

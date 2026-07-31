@@ -37,6 +37,18 @@
 - [x] Milestone 2 tests: `12 passed` total.
 - [x] Flask and pronunciation endpoint smoke checks returned HTTP 200.
 
-## Milestones 3–6
+## Milestone 3 — Complete
+
+- [x] Provider interface with article media, Wikimedia, Openverse, official-site, web and local-upload boundaries.
+- [x] Free-provider timeouts and structured source/license metadata.
+- [x] Entity/context scoring; unknown licenses and missing main entities are penalized.
+- [x] Auto-safe threshold: uncertain images cannot be silently approved.
+- [x] 1080×1920 fact-backed graphic fallback with visible source attribution.
+- [x] Safe bounded image downloader with redirect URL validation and MIME/size checks.
+- [x] Storyboard media preview includes score, source, license, Search again and Upload controls.
+- [x] Uploaded image/video validation and manual selection persistence.
+- [x] Milestone 3 tests: `16 passed` total.
+
+## Milestones 4–6
 
 Pending implementation and validation.
