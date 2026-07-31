@@ -1,0 +1,11 @@
+{
+  "clubs": {
+    "Newcastle": "Newcastle United",
+    "Man Utd": "Manchester United",
+    "Man City": "Manchester City"
+  },
+  "competitions": {
+    "EPL": "Premier League",
+    "UCL": "Champions League"
+  }
+}

@@ -460,7 +460,47 @@ pre {
 .script-sentence { padding: 14px 0; border-bottom: 1px solid #303843; }
 .script-sentence p { color: #b9c2cc; margin: 6px 0; }
 .script-sentence small { color: #63e5e8; }
+.storyboard-card {
+  display: grid;
+  grid-template-columns: 42px 1fr;
+  gap: 14px;
+  padding: 16px 0;
+  border-bottom: 1px solid #303843;
+}
+.storyboard-number {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  background: #ffd13b;
+  color: #11151a;
+  font-weight: 800;
+}
+.storyboard-card h3 { margin: 5px 0; }
+.storyboard-card p { margin: 7px 0; color: #c7d0da; }
+.storyboard-meta { color: #63e5e8; font-size: 13px; }
+.pronunciation-editor {
+  display: grid;
+  grid-template-columns: 1.2fr 1.2fr auto;
+  gap: 10px;
+  margin-bottom: 18px;
+  padding: 14px;
+  border: 1px solid #303843;
+  border-radius: 8px;
+}
+.pronunciation-editor strong,
+.pronunciation-editor small { grid-column: 1 / -1; }
+.pronunciation-editor input {
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid #3b4551;
+  border-radius: 6px;
+  background: #0d1116;
+  color: #f5f2e8;
+}
 
 @media (max-width: 700px) {
   .source-grid { grid-template-columns: 1fr; }
+  .pronunciation-editor { grid-template-columns: 1fr; }
 }

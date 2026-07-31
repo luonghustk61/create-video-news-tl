@@ -30,6 +30,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps, ImageStat
 from article_video.database import Database
 from article_video.security import UnsafeUrlError
 from article_video.services.project_pipeline import ProjectPipeline
+from article_video.services.pronunciation_dictionary import PronunciationDictionary
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -2630,6 +2631,26 @@ def analyze_project():
         return jsonify({"error": f"Không tải được bài báo: {shorten(str(exc), 240)}"}), 502
     except Exception as exc:
         return jsonify({"error": f"Không phân tích được bài báo: {shorten(str(exc), 240)}"}), 500
+
+
+@app.get("/api/pronunciations")
+def pronunciation_list():
+    language = "vi" if request.args.get("language", "vi").startswith("vi") else "en"
+    return jsonify(
+        {"language": language, "entries": project_database.list_pronunciations(language)}
+    )
+
+
+@app.post("/api/pronunciations")
+def pronunciation_save():
+    payload = request.get_json(force=True, silent=True) or {}
+    language = "vi" if str(payload.get("language", "vi")).startswith("vi") else "en"
+    try:
+        dictionary = PronunciationDictionary(language, project_database)
+        dictionary.save(str(payload.get("display_text", "")), str(payload.get("speech_text", "")))
+        return jsonify({"saved": True, "entries": dictionary.entries})
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
 
 
 @app.get("/api/voices")

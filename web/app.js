@@ -26,6 +26,7 @@ const analysisStatus = document.querySelector("#analysisStatus");
 const sourceTab = document.querySelector("#sourceTab");
 const factsTab = document.querySelector("#factsTab");
 const scriptTab = document.querySelector("#scriptTab");
+const storyboardTab = document.querySelector("#storyboardTab");
 
 let currentJobId = "";
 let voicePreviewId = "";
@@ -73,6 +74,47 @@ function showAnalysis(bundle) {
       <p>${escapeHtml(sentence.speech_text)}</p>
       <small>Facts: ${jsonList(sentence.fact_ids_json).map(escapeHtml).join(", ")} · Audit: ${escapeHtml(sentence.audit_status)}</small>
     </article>`).join("");
+  const sceneCards = (bundle.scenes || []).map((scene, index) => {
+    const queries = jsonList(scene.search_queries_json);
+    return `<article class="storyboard-card">
+      <div class="storyboard-number">${index + 1}</div>
+      <div>
+        <div class="storyboard-meta">${Number(scene.duration).toFixed(1)} giây · ${escapeHtml(scene.status)}</div>
+        <h3>${escapeHtml(scene.overlay_label)} — ${escapeHtml(scene.overlay_headline)}</h3>
+        <p>${escapeHtml(scene.voice_text)}</p>
+        <details><summary>Lời đọc và truy vấn hình ảnh</summary>
+          <p><strong>Speech:</strong> ${escapeHtml(scene.speech_text)}</p>
+          <p><strong>Subtitle:</strong> ${escapeHtml(scene.subtitle_text)}</p>
+          <p><strong>Tìm:</strong> ${queries.map(escapeHtml).join(" · ")}</p>
+          <small>Fact IDs: ${jsonList(scene.fact_ids_json).map(escapeHtml).join(", ")}</small>
+        </details>
+      </div>
+    </article>`;
+  }).join("");
+  storyboardTab.innerHTML = `
+    <form class="pronunciation-editor" id="pronunciationEditor">
+      <strong>Lưu cách phát âm cho lần sau</strong>
+      <input name="display_text" placeholder="Tên hiển thị, ví dụ: Szoboszlai" required />
+      <input name="speech_text" placeholder="Cách đọc cho voice" required />
+      <button class="secondary" type="submit">Lưu cách đọc</button>
+      <small id="pronunciationMessage"></small>
+    </form>${sceneCards}`;
+  document.querySelector("#pronunciationEditor").addEventListener("submit", async event => {
+    event.preventDefault();
+    const values = new FormData(event.currentTarget);
+    const response = await fetch("/api/pronunciations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        language: languageInput.value,
+        display_text: values.get("display_text"),
+        speech_text: values.get("speech_text")
+      })
+    });
+    const data = await response.json();
+    document.querySelector("#pronunciationMessage").textContent =
+      response.ok ? "Đã lưu. Các lần tạo speech tiếp theo sẽ dùng cách đọc này." : data.error;
+  });
 }
 
 document.querySelectorAll(".analysis-tab").forEach(tab => {
@@ -81,6 +123,7 @@ document.querySelectorAll(".analysis-tab").forEach(tab => {
     sourceTab.hidden = tab.dataset.tab !== "source";
     factsTab.hidden = tab.dataset.tab !== "facts";
     scriptTab.hidden = tab.dataset.tab !== "script";
+    storyboardTab.hidden = tab.dataset.tab !== "storyboard";
   });
 });
 
@@ -95,6 +138,7 @@ analyzeButton.addEventListener("click", async () => {
   sourceTab.innerHTML = "<p>Đang tải bài báo, trích facts và kiểm tra từng câu… Lần đầu Ollama có thể mất vài phút.</p>";
   factsTab.innerHTML = "";
   scriptTab.innerHTML = "";
+  storyboardTab.innerHTML = "";
   analyzeButton.disabled = true;
   try {
     const response = await fetch("/api/projects/analyze", {

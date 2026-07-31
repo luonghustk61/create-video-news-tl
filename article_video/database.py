@@ -267,6 +267,51 @@ class Database:
                         json.dumps(metadata, ensure_ascii=False), scene.status,
                     ),
                 )
+            db.execute(
+                "UPDATE projects SET status='storyboard_ready', updated_at=? WHERE id=?",
+                (self._now(), project_id),
+            )
+
+    def save_subtitle_cues(self, cues: list[dict[str, Any]]) -> None:
+        scene_ids = list(dict.fromkeys(cue["scene_id"] for cue in cues))
+        with self.connect() as db:
+            for scene_id in scene_ids:
+                db.execute("DELETE FROM subtitle_cues WHERE scene_id=?", (scene_id,))
+            for cue in cues:
+                db.execute(
+                    "INSERT INTO subtitle_cues VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        uuid.uuid4().hex,
+                        cue["scene_id"],
+                        cue["start_time"],
+                        cue["end_time"],
+                        cue["text"],
+                        "default",
+                        "{}",
+                    ),
+                )
+
+    def save_pronunciation(self, language: str, display_text: str, speech_text: str) -> None:
+        now = self._now()
+        with self.connect() as db:
+            db.execute(
+                """
+                INSERT INTO pronunciation_entries
+                  (id, language, display_text, speech_text, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(language, display_text) DO UPDATE SET
+                  speech_text=excluded.speech_text, updated_at=excluded.updated_at
+                """,
+                (uuid.uuid4().hex, language, display_text, speech_text, now, now),
+            )
+
+    def list_pronunciations(self, language: str) -> dict[str, str]:
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT display_text, speech_text FROM pronunciation_entries WHERE language=?",
+                (language,),
+            )
+            return {row["display_text"]: row["speech_text"] for row in rows}
 
     def list_projects(self) -> list[dict[str, Any]]:
         with self.connect() as db:
@@ -293,10 +338,22 @@ class Database:
                 )
             ]
             scenes = [dict(row) for row in db.execute("SELECT * FROM scenes WHERE project_id=? ORDER BY order_index", (project_id,))]
+            subtitles = [
+                dict(row)
+                for row in db.execute(
+                    """
+                    SELECT sc.* FROM subtitle_cues sc
+                    JOIN scenes s ON s.id=sc.scene_id
+                    WHERE s.project_id=? ORDER BY sc.start_time
+                    """,
+                    (project_id,),
+                )
+            ]
             return {
                 "project": dict(project),
                 "article": dict(article) if article else None,
                 "facts": facts,
                 "script": script,
                 "scenes": scenes,
+                "subtitles": subtitles,
             }

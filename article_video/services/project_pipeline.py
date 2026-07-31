@@ -17,6 +17,8 @@ from .ollama_client import OllamaClient
 from .script_auditor import audit_script
 from .script_repair import repair_script
 from .script_writer import write_script
+from .scene_planner import plan_scenes
+from .subtitles.subtitle_builder import build_subtitle_cues
 
 
 class ProjectPipeline:
@@ -92,6 +94,21 @@ class ProjectPipeline:
                 script = audit_script(script, facts)
             self.database.save_script(project_id, script)
             self._write_json(root / "logs" / "script.json", script.model_dump())
+            scenes = plan_scenes(
+                script,
+                facts,
+                pace=pace,
+                minimum_duration=float(self.config["scenes"]["min_duration"]),
+                maximum_duration=float(self.config["scenes"]["max_duration"]),
+            )
+            self.database.replace_scenes(project_id, scenes)
+            subtitle_cues = build_subtitle_cues(
+                scenes,
+                int(self.config["subtitle"]["maximum_words_per_chunk"]),
+            )
+            self.database.save_subtitle_cues(subtitle_cues)
+            self._write_json(root / "logs" / "scene_plan.json", [scene.model_dump() for scene in scenes])
+            self._write_json(root / "logs" / "subtitles.json", subtitle_cues)
             bundle = self.database.project_bundle(project_id) or {}
             bundle["warnings"] = article.warnings + fact_result.warnings
             return bundle

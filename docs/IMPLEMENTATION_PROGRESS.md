@@ -25,6 +25,18 @@
 - [x] Milestone 1 tests: `8 passed`.
 - [x] Flask smoke checks: `/` and `/api/projects` HTTP 200; private URL rejected HTTP 400.
 
-## Milestones 2–6
+## Milestone 2 — Complete
+
+- [x] Separate display text and TTS speech text for Vietnamese and English.
+- [x] Normalize common football currencies, scores, seasons, percentages and numbers.
+- [x] Bundled pronunciation dictionaries plus persistent user overrides and UI editor.
+- [x] Scene planning with 3–6.5 second bounds, fact IDs, entities and focused search queries.
+- [x] Fact-backed news overlay labels/headlines and explicit forbidden visuals.
+- [x] Subtitle chunks and scene-based preliminary timing.
+- [x] Basic Storyboard tab with scene timing, speech, subtitle, overlay and search intent.
+- [x] Milestone 2 tests: `12 passed` total.
+- [x] Flask and pronunciation endpoint smoke checks returned HTTP 200.
+
+## Milestones 3–6
 
 Pending implementation and validation.
