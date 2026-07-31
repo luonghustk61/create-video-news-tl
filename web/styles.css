@@ -163,6 +163,21 @@ select:focus {
   cursor: wait;
 }
 
+.secondary {
+  min-height: 46px;
+  border: 1px solid var(--cyan);
+  border-radius: 8px;
+  background: rgba(78, 216, 216, .1);
+  color: var(--cyan);
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.secondary:disabled { opacity: .55; cursor: wait; }
+.voice-sample-field { align-content: end; gap: 8px; }
+.voice-preview-audio { width: 100%; margin-top: 12px; }
+.hint { margin: 8px 0 0; color: var(--muted); font-size: 12px; }
+
 .preview {
   display: grid;
   place-items: center;

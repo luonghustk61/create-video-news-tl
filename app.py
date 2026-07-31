@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from array import array
 import hashlib
 import html
 import io
@@ -16,6 +17,7 @@ import time
 import unicodedata
 import uuid
 import webbrowser
+import wave
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote_plus, urljoin, urlparse
@@ -23,15 +25,17 @@ from urllib.parse import quote_plus, urljoin, urlparse
 import requests
 from bs4 import BeautifulSoup
 from flask import Flask, jsonify, request, send_from_directory
-from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps, ImageStat
 
 
 BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = BASE_DIR / "web"
 OUTPUT_DIR = BASE_DIR / "outputs"
 WORK_DIR = BASE_DIR / ".work"
+VOICE_PREVIEW_DIR = WORK_DIR / "voice-previews"
 OUTPUT_DIR.mkdir(exist_ok=True)
 WORK_DIR.mkdir(exist_ok=True)
+VOICE_PREVIEW_DIR.mkdir(exist_ok=True)
 
 WIDTH = 720
 HEIGHT = 1280
@@ -43,6 +47,7 @@ USER_AGENT = (
 
 app = Flask(__name__, static_folder=str(WEB_DIR), static_url_path="/static")
 jobs: dict[str, dict] = {}
+edge_voice_cache: dict[str, list[dict]] = {}
 
 OMNIVOICE_BASE_URL = os.environ.get("OMNIVOICE_BASE_URL", "http://127.0.0.1:3900").rstrip("/")
 OMNIVOICE_VI_VOICE = os.environ.get("OMNIVOICE_VI_VOICE", "default")
@@ -466,6 +471,20 @@ def search_bing_images(query: str, limit: int = 12) -> list[dict]:
         return []
     candidates: list[dict] = []
     seen: set[str] = set()
+    soup = BeautifulSoup(response.text, "html.parser")
+    for anchor in soup.select("a.iusc"):
+        raw_meta = anchor.get("m")
+        if not raw_meta:
+            continue
+        try:
+            meta = json.loads(html.unescape(raw_meta))
+        except Exception:
+            continue
+        image_url = meta.get("murl") or meta.get("turl")
+        alt = meta.get("t") or meta.get("desc") or meta.get("purl") or query
+        add_candidate(candidates, seen, image_url, alt, "bing-images", 62)
+        if len(candidates) >= limit:
+            return candidates[:limit]
     for raw in re.findall(r'murl&quot;:&quot;(.*?)&quot;', response.text):
         add_candidate(candidates, seen, raw, "", "bing-images", 48)
         if len(candidates) >= limit:
@@ -530,7 +549,10 @@ def search_wikimedia_images(query: str, limit: int = 8) -> list[dict]:
         "iiurlwidth": "1200",
     }
     try:
-        response = requests.get("https://commons.wikimedia.org/w/api.php", params=params, timeout=18)
+        response = requests.get(
+            "https://commons.wikimedia.org/w/api.php", params=params,
+            headers={"User-Agent": "ArticleVideoTool/1.0"}, timeout=18,
+        )
         response.raise_for_status()
         pages = response.json().get("query", {}).get("pages", {})
     except Exception:
@@ -560,6 +582,14 @@ def download_image(url: str, target: Path, referer: str = "") -> tuple[Path, tup
         image = Image.open(io.BytesIO(response.content)).convert("RGB")
         width, height = image.size
         if min(width, height) < 150 or width * height < 80_000:
+            return None
+        if max(width, height) / max(1, min(width, height)) > 2.45:
+            return None
+        stats = ImageStat.Stat(image.resize((64, 64), Image.Resampling.BILINEAR))
+        mean = sum(stats.mean) / 3
+        deviation = sum(stats.stddev) / 3
+        # Loại ảnh trắng, logo, banner/placeholder ít chi tiết như ảnh mặc định 24h.
+        if mean > 180 and deviation < 19:
             return None
         image.thumbnail((1700, 1700), Image.Resampling.LANCZOS)
         image.save(target, "JPEG", quality=92)
@@ -922,20 +952,26 @@ def draw_caption(base: Image.Image, text: str, keywords: list[str], y: int) -> N
 def render_frame(scene: dict, scene_time: float, frame_index: int, image_cache: dict[str, Image.Image], keywords: list[str]) -> Image.Image:
     base = draw_background(frame_index)
     duration = scene["duration"]
+    motion = int(scene.get("motion", scene.get("variant", 0))) % 8
     enter = ease_out_back(scene_time / 0.52)
     exit_fade = clamp((duration - scene_time) / 0.35, 0, 1)
     alpha = int(255 * min(1, exit_fade))
     headline_color = "#ffd23f" if scene["variant"] in {0, 2, 4} else "#fff5dc"
 
-    title_scale = 0.94 + 0.06 * ease_in_out(scene_time / 0.55)
-    draw_headline(base, scene["headline"], int(120 - (1 - enter) * 54), headline_color, title_scale)
+    title_scale = 0.90 + 0.10 * ease_in_out(scene_time / (0.42 + 0.04 * (motion % 3)))
+    title_x_shift = int((1 - enter) * (70 if motion in {1, 4} else -70 if motion in {2, 6} else 0))
+    title_layer = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    draw_headline(title_layer, scene["headline"], int(120 - (1 - enter) * 54), headline_color, title_scale)
+    base.alpha_composite(title_layer, (title_x_shift, 0))
 
-    card_scale = 0.86 + 0.13 * enter + 0.012 * math.sin(scene_time * 3.0)
+    pulse = [0.010, 0.016, 0.008, 0.020][motion % 4]
+    card_scale = 0.82 + 0.17 * enter + pulse * math.sin(scene_time * (2.2 + motion * 0.18))
     rotation_base = [-4.5, 3.4, -2.0, 2.6, -3.0][scene["variant"]]
-    rotation = rotation_base + 0.8 * math.sin(scene_time * 2.4)
+    rotation = rotation_base + (0.45 + motion * 0.09) * math.sin(scene_time * (1.8 + motion * 0.12))
     card = make_photo_card(scene, image_cache, card_scale, rotation, scene_time)
-    card_y = int(595 + (1 - enter) * 100 + 7 * math.sin(scene_time * 2.0))
-    paste_with_glow(base, card, (WIDTH // 2, card_y))
+    card_y = int(595 + (1 - enter) * (135 if motion in {0, 3, 7} else 70) + 7 * math.sin(scene_time * 2.0))
+    card_x = WIDTH // 2 + int((1 - enter) * (-170 if motion in {1, 5} else 170 if motion in {2, 6} else 0))
+    paste_with_glow(base, card, (card_x, card_y))
 
     label_scale = ease_out_back((scene_time - 0.25) / 0.44)
     if label_scale > 0.05:
@@ -964,6 +1000,54 @@ def render_frame(scene: dict, scene_time: float, frame_index: int, image_cache: 
     return base.convert("RGB")
 
 
+def create_sound_effect_track(scenes: list[dict], output_path: Path) -> Path:
+    sample_rate = 44100
+    total_duration = sum(float(scene.get("duration", 0)) for scene in scenes) + 0.5
+    samples = array("f", [0.0]) * int(total_duration * sample_rate)
+
+    def add_swoosh(start: float) -> None:
+        length = int(0.34 * sample_rate)
+        start_index = int(start * sample_rate)
+        for i in range(length):
+            t = i / sample_rate
+            progress = i / max(1, length - 1)
+            envelope = math.sin(math.pi * progress) ** 1.7
+            # Quét tần từ thấp lên cao, trộn pseudo-noise để tạo cảm giác chuyển động.
+            frequency = 170 + 980 * progress * progress
+            noise = math.sin(i * 12.9898) * math.sin(i * 0.071)
+            value = (0.55 * math.sin(2 * math.pi * frequency * t) + 0.45 * noise) * envelope * 0.24
+            if start_index + i < len(samples):
+                samples[start_index + i] += value
+
+    def add_ting(start: float) -> None:
+        length = int(0.46 * sample_rate)
+        start_index = int(start * sample_rate)
+        for i in range(length):
+            t = i / sample_rate
+            envelope = math.exp(-7.2 * t)
+            value = (
+                math.sin(2 * math.pi * 1320 * t)
+                + 0.48 * math.sin(2 * math.pi * 1980 * t)
+            ) * envelope * 0.16
+            if start_index + i < len(samples):
+                samples[start_index + i] += value
+
+    cursor = 0.0
+    for index, scene in enumerate(scenes):
+        add_swoosh(cursor + 0.05)
+        if index % 2 == 0:
+            add_ting(cursor + 0.38)
+        cursor += float(scene.get("duration", 0))
+
+    pcm = array("h", (int(clamp(value, -1.0, 1.0) * 32767) for value in samples))
+    with wave.open(str(output_path), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(sample_rate)
+        wav.writeframes(pcm.tobytes())
+    return output_path
+
+
 def render_video(job_id: str, scenes: list[dict], article: Article, output_path: Path, audio_path: Path | None) -> None:
     image_cache: dict[str, Image.Image] = {}
     for scene in scenes:
@@ -977,6 +1061,15 @@ def render_video(job_id: str, scenes: list[dict], article: Article, output_path:
     keywords = extract_keywords(f"{article.title} {article.description} {article.body}", 18)
     total_frames = int(sum(scene["duration"] for scene in scenes) * FPS)
     temp_video = output_path.with_suffix(".video.mp4")
+    video_encoder = os.environ.get("VIDEO_ENCODER", "h264_nvenc").strip().lower()
+    encoder_args = (
+        ["-c:v", "h264_nvenc", "-preset", os.environ.get("NVENC_PRESET", "p4"),
+         "-tune", "hq", "-rc", "vbr", "-cq", os.environ.get("NVENC_CQ", "23"),
+         "-b:v", "0"]
+        if video_encoder == "h264_nvenc"
+        else ["-c:v", "libx264", "-preset", os.environ.get("X264_PRESET", "veryfast"),
+              "-crf", os.environ.get("X264_CRF", "23")]
+    )
     cmd = [
         "ffmpeg", "-y",
         "-f", "rawvideo",
@@ -985,9 +1078,7 @@ def render_video(job_id: str, scenes: list[dict], article: Article, output_path:
         "-r", str(FPS),
         "-i", "-",
         "-an",
-        "-c:v", "libx264",
-        "-preset", "veryfast",
-        "-crf", "23",
+        *encoder_args,
         "-pix_fmt", "yuv420p",
         str(temp_video),
     ]
@@ -1010,13 +1101,16 @@ def render_video(job_id: str, scenes: list[dict], article: Article, output_path:
     if proc.returncode != 0:
         raise RuntimeError(stderr.decode("utf-8", errors="ignore")[-1400:])
 
+    sfx_path = create_sound_effect_track(scenes, output_path.with_suffix(".sfx.wav"))
     if audio_path and audio_path.exists() and audio_path.stat().st_size > 1000:
         mux_cmd = [
             "ffmpeg", "-y",
             "-i", str(temp_video),
             "-i", str(audio_path),
+            "-i", str(sfx_path),
+            "-filter_complex", "[1:a]volume=1.0[narr];[2:a]volume=0.42[sfx];[narr][sfx]amix=inputs=2:duration=first:normalize=0[a]",
             "-map", "0:v:0",
-            "-map", "1:a:0",
+            "-map", "[a]",
             "-shortest",
             "-c:v", "copy",
             "-c:a", "aac",
@@ -1025,8 +1119,16 @@ def render_video(job_id: str, scenes: list[dict], article: Article, output_path:
         ]
         subprocess.run(mux_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         temp_video.unlink(missing_ok=True)
+        sfx_path.unlink(missing_ok=True)
     else:
-        shutil.move(str(temp_video), str(output_path))
+        mux_cmd = [
+            "ffmpeg", "-y", "-i", str(temp_video), "-i", str(sfx_path),
+            "-map", "0:v:0", "-map", "1:a:0", "-shortest", "-c:v", "copy",
+            "-c:a", "aac", "-b:a", "128k", str(output_path),
+        ]
+        subprocess.run(mux_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        temp_video.unlink(missing_ok=True)
+        sfx_path.unlink(missing_ok=True)
 
 
 def choose_article_root_precise(soup: BeautifulSoup):
@@ -1305,6 +1407,165 @@ async def create_edge_voice(text: str, output_path: Path, language: str) -> None
     await communicate.save(str(output_path))
 
 
+async def create_edge_voice_with_id(text: str, output_path: Path, voice_id: str) -> None:
+    import edge_tts
+    await edge_tts.Communicate(
+        text, voice=voice_id, connect_timeout=8, receive_timeout=22
+    ).save(str(output_path))
+
+
+def clean_tts_text(text: str) -> str:
+    text = normalize_text(text)
+    text = re.sub(r"https?://\S+", "", text)
+    text = text.replace("…", "...").replace("–", "-").replace("—", "-")
+    text = re.sub(r"[^\w\sÀ-ỹ.,!?;:'\"%+\-/()]", " ", text, flags=re.UNICODE)
+    return normalize_text(text).strip(" ,;:-")
+
+
+def split_tts_request(text: str, max_chars: int = 360) -> list[str]:
+    sentences = re.split(r"(?<=[.!?;:])\s+", clean_tts_text(text))
+    chunks: list[str] = []
+    current = ""
+    for sentence in sentences:
+        words = sentence.split()
+        for word in words:
+            candidate = f"{current} {word}".strip()
+            if len(candidate) > max_chars and current:
+                chunks.append(current)
+                current = word
+            else:
+                current = candidate
+    if current:
+        chunks.append(current)
+    return chunks or ["Tin tức mới nhất."]
+
+
+def create_edge_audio_robust(text: str, output_path: Path, voice_id: str,
+                             job_id: str = "", scene_number: int = 0) -> None:
+    output_path = output_path.resolve()
+    chunks = split_tts_request(text)
+    parts: list[Path] = []
+    for chunk_index, chunk in enumerate(chunks):
+        part = output_path.with_name(f"{output_path.stem}-part{chunk_index + 1:02d}.mp3")
+        last_error = ""
+        for attempt in range(1, 5):
+            part.unlink(missing_ok=True)
+            try:
+                asyncio.run(create_edge_voice_with_id(chunk, part, voice_id))
+                if part.exists() and part.stat().st_size > 1000 and probe_media_duration(part):
+                    last_error = ""
+                    break
+                last_error = "dịch vụ trả file audio rỗng"
+            except Exception as exc:
+                last_error = str(exc)
+            if job_id:
+                update_job(
+                    job_id,
+                    message=f"Voice cảnh {scene_number}: thử lại {attempt}/4 vì dịch vụ TTS chưa trả audio",
+                )
+            time.sleep(1.2 * attempt)
+        if last_error:
+            raise RuntimeError(
+                f"Voice cảnh {scene_number} vẫn lỗi sau 4 lần thử: {shorten(last_error, 160)}"
+            )
+        parts.append(part)
+
+    if len(parts) == 1:
+        shutil.move(str(parts[0]), str(output_path))
+        return
+    concat_file = output_path.with_suffix(".parts.txt")
+    concat_file.write_text("\n".join(f"file '{part.as_posix()}'" for part in parts), encoding="utf-8")
+    subprocess.run([
+        "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_file),
+        "-c:a", "libmp3lame", "-q:a", "2", str(output_path),
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for part in parts:
+        part.unlink(missing_ok=True)
+    concat_file.unlink(missing_ok=True)
+
+
+def edge_voices_for_locale(locale: str) -> list[dict]:
+    locale = locale if re.match(r"^[a-z]{2}-[A-Z]{2}$", locale or "") else "vi-VN"
+    if locale in edge_voice_cache:
+        return edge_voice_cache[locale]
+    import edge_tts
+    voices = asyncio.run(edge_tts.list_voices())
+    items = []
+    for voice in voices:
+        if voice.get("Locale") != locale:
+            continue
+        short_name = voice.get("ShortName") or voice.get("Name")
+        if not short_name:
+            continue
+        items.append({
+            "id": short_name,
+            "name": short_name.replace(f"{locale}-", "").replace("Neural", ""),
+            "gender": voice.get("Gender", ""),
+            "locale": locale,
+        })
+    edge_voice_cache[locale] = items
+    return items
+
+
+def search_wikipedia_entity_images(query: str, limit: int = 8) -> list[dict]:
+    params = {
+        "action": "query",
+        "format": "json",
+        "origin": "*",
+        "generator": "search",
+        "gsrsearch": query,
+        "gsrnamespace": "0",
+        "gsrlimit": str(max(limit, 8)),
+        "prop": "pageimages",
+        "piprop": "thumbnail|original",
+        "pithumbsize": "1200",
+    }
+    try:
+        response = requests.get(
+            "https://en.wikipedia.org/w/api.php", params=params,
+            headers={"User-Agent": "ArticleVideoTool/1.0"}, timeout=18,
+        )
+        response.raise_for_status()
+        pages = response.json().get("query", {}).get("pages", {})
+    except Exception:
+        return []
+    items = []
+    for page in sorted(pages.values(), key=lambda item: int(item.get("index", 9999))):
+        image = page.get("thumbnail") or page.get("original") or {}
+        image_url = image.get("source")
+        if not image_url:
+            continue
+        title = page.get("title", query)
+        items.append({"url": image_url, "alt": title, "source": "wikipedia", "boost": 88})
+        if len(items) >= limit:
+            break
+    return items
+
+
+def create_edge_scene_voice_audio(scenes: list[dict], output_path: Path,
+                                  voice_id: str, job_id: str) -> bool:
+    segment_dir = output_path.parent / "voice-segments"
+    segment_dir.mkdir(exist_ok=True)
+    segment_paths: list[Path] = []
+    durations: list[float] = []
+    for index, scene in enumerate(scenes):
+        segment_path = segment_dir / f"scene-{index + 1:02d}.mp3"
+        create_edge_audio_robust(scene["voice_text"], segment_path, voice_id, job_id, index + 1)
+        duration = probe_media_duration(segment_path) or estimated_speech_duration(scene["voice_text"], "vi" if voice_id.startswith("vi-") else "en")
+        durations.append(duration)
+        segment_paths.append(segment_path)
+    concat_file = segment_dir / "concat.txt"
+    concat_file.write_text("\n".join(f"file '{path.as_posix()}'" for path in segment_paths), encoding="utf-8")
+    subprocess.run([
+        "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_file),
+        "-c:a", "pcm_s16le", str(output_path),
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for scene, duration in zip(scenes, durations):
+        scene["duration"] = max(1.8, duration)
+    update_job(job_id, message=f"Đã dùng cố định voice {voice_id} và đồng bộ {len(scenes)} cảnh theo audio")
+    return True
+
+
 def create_gtts_voice(text: str, output_path: Path, language: str) -> None:
     from gtts import gTTS
 
@@ -1554,16 +1815,21 @@ def omnivoice_voice_description(language: str) -> str:
     )
 
 
-def create_omnivoice_direct_audio(text: str, output_path: Path, language: str) -> tuple[bool, str]:
+def create_omnivoice_direct_audio(text: str, output_path: Path, language: str,
+                                  segments: list[str] | None = None,
+                                  reference_audio: Path | None = None) -> tuple[bool, str, dict]:
+    output_path = output_path.resolve()
     if not OMNIVOICE_PYTHON.exists():
-        return False, f"khong tim thay Python OmniVoice: {OMNIVOICE_PYTHON}"
+        return False, f"khong tim thay Python OmniVoice: {OMNIVOICE_PYTHON}", {}
     if not OMNIVOICE_HELPER.exists():
-        return False, f"khong tim thay helper OmniVoice: {OMNIVOICE_HELPER}"
+        return False, f"khong tim thay helper OmniVoice: {OMNIVOICE_HELPER}", {}
 
     payload = {
         "text": text,
         "output": str(output_path),
         "language": language,
+        "segments": segments or None,
+        "reference_audio": str(reference_audio) if reference_audio and reference_audio.exists() else None,
     }
     env = os.environ.copy()
     env.update({
@@ -1599,18 +1865,24 @@ def create_omnivoice_direct_audio(text: str, output_path: Path, language: str) -
             last_detail = str(exc)
             continue
 
-        detail = shorten((result.stdout or result.stderr or "").strip(), 260)
+        raw_detail = (result.stdout or result.stderr or "").strip()
+        metadata = {}
+        try:
+            metadata = json.loads(raw_detail.splitlines()[-1]) if raw_detail else {}
+        except Exception:
+            metadata = {}
+        detail = shorten(raw_detail, 260)
         if result.returncode == 0 and output_path.exists() and output_path.stat().st_size > 1000:
             retry_note = f", retry={attempt}" if attempt > 1 else ""
-            return True, (detail or f"direct helper={OMNIVOICE_HELPER}") + retry_note
+            return True, (detail or f"direct helper={OMNIVOICE_HELPER}") + retry_note, metadata
         last_detail = detail or f"OmniVoice direct exit code {result.returncode}"
         if attempt < attempts:
             time.sleep(3)
-    return False, last_detail or "OmniVoice direct khong tao duoc file audio hop le"
+    return False, last_detail or "OmniVoice direct khong tao duoc file audio hop le", {}
 
 
 def create_omnivoice_audio(text: str, output_path: Path, language: str) -> tuple[bool, str]:
-    direct_ok, direct_detail = create_omnivoice_direct_audio(text, output_path, language)
+    direct_ok, direct_detail, _ = create_omnivoice_direct_audio(text, output_path, language)
     if direct_ok:
         return True, direct_detail
     if language == "vi":
@@ -1681,6 +1953,29 @@ def create_voice_audio(text: str, output_path: Path, language: str, job_id: str)
     )
 
 
+def create_scene_voice_audio(scenes: list[dict], output_path: Path, language: str,
+                             job_id: str, voice_preview_id: str = "") -> bool:
+    segments = [normalize_text(scene.get("voice_text", "")) for scene in scenes]
+    text = ". ".join(item for item in segments if item)
+    reference = VOICE_PREVIEW_DIR / f"{voice_preview_id}.wav" if voice_preview_id else None
+    ok, detail, metadata = create_omnivoice_direct_audio(
+        text, output_path, language, segments=segments, reference_audio=reference
+    )
+    if not ok:
+        raise RuntimeError(f"Không tạo được voice đồng nhất. Chi tiết: {detail}")
+    durations = metadata.get("durations") if isinstance(metadata, dict) else None
+    if isinstance(durations, list) and len(durations) == len(scenes):
+        for scene, duration in zip(scenes, durations):
+            scene["duration"] = max(1.8, float(duration))
+        update_job(job_id, message="Đã khóa một giọng và đồng bộ thời gian chính xác cho từng cảnh")
+    else:
+        measured = probe_media_duration(output_path)
+        if measured:
+            apply_scene_timing(scenes, measured)
+    update_job(job_id, message=f"Voice đồng nhất: {detail}")
+    return True
+
+
 def probe_media_duration(path: Path) -> float | None:
     try:
         result = subprocess.run(
@@ -1708,6 +2003,14 @@ def trusted_article_image(candidate: dict) -> bool:
     return candidate_source(candidate) in {"metadata", "article", "article-hidden"}
 
 
+def generic_image_candidate(candidate: dict) -> bool:
+    blob = strip_accents(f"{candidate.get('url', '')} {candidate.get('alt', '')}").lower()
+    return bool(re.search(
+        r"(?:^|[/_.-])(logo|icon|sprite|placeholder|default|no[-_]?image|blank|avatar|favicon|loading)(?:[/_.-]|$)",
+        blob,
+    ))
+
+
 def strict_web_match(candidate: dict, query: str, title: str) -> bool:
     haystack = strip_accents(f"{candidate.get('url', '')} {candidate.get('alt', '')}").lower()
     terms = significant_terms(f"{query} {title}", 20)
@@ -1730,6 +2033,9 @@ def entity_candidate_match(candidate: dict, query: str) -> bool:
     plain = strip_accents(query or "").lower()
     if re.search(r"map|political-map|blank-map|stock-photo-map|worldatlas|alamy", haystack):
         return False
+    lead_terms = significant_terms(" ".join((query or "").split()[:2]), 2)
+    if len(lead_terms) >= 2:
+        return all(term in haystack for term in lead_terms)
     required: list[str] = []
     if "messi" in plain:
         required.append("messi")
@@ -1753,6 +2059,8 @@ def sorted_candidates_for_scene(candidates: list[dict], query: str, title: str, 
     for order, candidate in enumerate(candidates):
         enriched = dict(candidate)
         enriched["_order"] = order
+        if generic_image_candidate(enriched):
+            continue
         if trusted_article_image(enriched):
             trusted.append(enriched)
         elif allow_web and strict_web_match(enriched, query, title) and (not specific or entity_candidate_match(enriched, query)):
@@ -1768,9 +2076,22 @@ def sorted_candidates_for_scene(candidates: list[dict], query: str, title: str, 
         return score
 
     if specific and web:
-        combined = trusted + web
-        combined.sort(key=lambda c: (scene_score(c), -int(c.get("_order", 0))), reverse=True)
-        return combined
+        # Khi câu có tên người/CLB/địa danh, ảnh web đã khớp entity phải đứng
+        # trước ảnh chung của bài báo để tránh logo hoặc ảnh minh họa sai cảnh.
+        web.sort(key=scene_score, reverse=True)
+        trusted.sort(key=lambda c: (scene_score(c), -int(c.get("_order", 0))), reverse=True)
+        lead_terms = significant_terms(" ".join(query.split()[:2]), 2)
+        exact_entity = [
+            candidate for candidate in web
+            if len(lead_terms) >= 2 and all(
+                term in strip_accents(f"{candidate.get('url', '')} {candidate.get('alt', '')}").lower()
+                for term in lead_terms
+            )
+        ]
+        if exact_entity:
+            exact_ids = {candidate.get("url") for candidate in exact_entity}
+            return exact_entity + [candidate for candidate in web if candidate.get("url") not in exact_ids] + trusted
+        return web + trusted
     trusted.sort(key=lambda c: (scene_score(c), -int(c.get("_order", 0))), reverse=True)
     web.sort(key=scene_score, reverse=True)
     return trusted + web
@@ -1783,13 +2104,11 @@ def collect_scene_images(article: Article, scenes: list[dict], job_dir: Path, us
     used_urls: set[str] = set()
     downloaded: list[dict] = []
     article_pool = list(article.image_candidates)
-    enough_article_images = len(article_pool) >= max(3, len(scenes))
-
     for scene_index, scene in enumerate(scenes):
         query = scene.get("image_query") or scene.get("voice_text") or article.title
         candidates = list(article_pool)
         seen = {candidate["url"] for candidate in candidates if candidate.get("url")}
-        allow_web = bool(use_web_search and (not enough_article_images or specific_entity_query(query)))
+        allow_web = bool(use_web_search)
         update_job(
             job_id,
             stage="Đang chọn ảnh",
@@ -1797,11 +2116,13 @@ def collect_scene_images(article: Article, scenes: list[dict], job_dir: Path, us
             message=f"Cảnh {scene_index + 1}: chọn ảnh khớp '{shorten(query, 58)}'",
         )
         if allow_web:
-            for candidate in search_google_images(query, 6):
+            for candidate in search_wikipedia_entity_images(query, 8):
+                add_candidate(candidates, seen, candidate["url"], candidate.get("alt", query), "wikipedia", candidate.get("boost", 0))
+            for candidate in search_google_images(query, 10):
                 add_candidate(candidates, seen, candidate["url"], candidate.get("alt", ""), candidate.get("source", "google-images"), candidate.get("boost", 0))
-            for candidate in search_bing_images(query, 8):
+            for candidate in search_bing_images(query, 14):
                 add_candidate(candidates, seen, candidate["url"], candidate.get("alt", ""), candidate.get("source", "bing-images"), candidate.get("boost", 0))
-            for candidate in search_wikimedia_images(query, 4):
+            for candidate in search_wikimedia_images(query, 6):
                 add_candidate(candidates, seen, candidate["url"], candidate.get("alt", query), "wikimedia", candidate.get("boost", 0))
 
         picked = None
@@ -1834,6 +2155,18 @@ def collect_scene_images(article: Article, scenes: list[dict], job_dir: Path, us
             update_job(job_id, message=f"Cảnh {scene_index + 1}: dùng ảnh từ {picked['source']}")
         else:
             update_job(job_id, message=f"Cảnh {scene_index + 1}: không có ảnh đủ khớp, dùng nền tự tạo")
+    manifest = [
+        {
+            "scene": index + 1,
+            "voice_text": scene.get("voice_text", ""),
+            "query": scene.get("image_query", ""),
+            "image": next((item for item in downloaded if item["path"] == scene.get("image")), None),
+        }
+        for index, scene in enumerate(scenes)
+    ]
+    (job_dir / "image-manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     return downloaded
 
 
@@ -1842,12 +2175,17 @@ def process_job(job_id: str, payload: dict) -> None:
     job_dir.mkdir(exist_ok=True)
     try:
         url = payload.get("url", "").strip()
-        duration = int(clamp(float(payload.get("duration", 60)), 30, 120))
+        duration_value = payload.get("duration", "auto")
+        duration = 60 if str(duration_value) == "auto" else int(clamp(float(duration_value), 30, 150))
         pace = payload.get("pace", "quick")
         headline = normalize_text(payload.get("headline", ""))
-        language = payload.get("language", "vi") if payload.get("language") in {"vi", "en"} else "vi"
+        locale = payload.get("locale", "vi-VN")
+        language = "vi" if locale.startswith("vi-") else "en"
         use_voice = bool(payload.get("voice", True))
         use_web_search = bool(payload.get("websearch", True))
+        style = payload.get("style", "engaging") if payload.get("style") in {"faithful", "engaging", "fun"} else "engaging"
+        voice_preview_id = re.sub(r"[^a-f0-9]", "", str(payload.get("voice_preview_id", "")))[:32]
+        voice_id = re.sub(r"[^A-Za-z0-9-]", "", str(payload.get("voice_id", "")))[:80]
 
         update_job(job_id, status="running", stage="Đang đọc bài báo", progress=6, message="Bắt đầu lấy nội dung bài báo")
         article = extract_article(url)
@@ -1855,7 +2193,9 @@ def process_job(job_id: str, payload: dict) -> None:
             article.title = headline
         update_job(job_id, progress=18, message=f"Tiêu đề: {shorten(article.title, 90)}")
 
-        scenes, script_text = build_scene_shells(article, duration, pace, headline, language)
+        if str(duration_value) == "auto":
+            duration = auto_duration_for_article(article, pace)
+        scenes, script_text = build_scene_shells(article, duration, pace, headline, language, style)
         update_job(job_id, stage="Đang dựng kịch bản", progress=22, message=f"Tạo {len(scenes)} cảnh cho video {duration} giây")
 
         images = collect_scene_images(article, scenes, job_dir, use_web_search, job_id)
@@ -1890,12 +2230,17 @@ def process_job(job_id: str, payload: dict) -> None:
     job_dir.mkdir(exist_ok=True)
     try:
         url = payload.get("url", "").strip()
-        duration = int(clamp(float(payload.get("duration", 60)), 30, 120))
+        duration_value = payload.get("duration", "auto")
+        duration = 60 if str(duration_value) == "auto" else int(clamp(float(duration_value), 30, 150))
         pace = payload.get("pace", "quick")
         headline = normalize_text(payload.get("headline", ""))
-        language = payload.get("language", "vi") if payload.get("language") in {"vi", "en"} else "vi"
+        locale = payload.get("locale", "vi-VN")
+        language = "vi" if locale.startswith("vi-") else "en"
         use_voice = bool(payload.get("voice", True))
         use_web_search = bool(payload.get("websearch", True))
+        style = payload.get("style", "engaging") if payload.get("style") in {"faithful", "engaging", "fun"} else "engaging"
+        voice_preview_id = re.sub(r"[^a-f0-9]", "", str(payload.get("voice_preview_id", "")))[:32]
+        voice_id = re.sub(r"[^A-Za-z0-9-]", "", str(payload.get("voice_id", "")))[:80]
 
         update_job(job_id, status="running", stage="Đang đọc bài báo", progress=6, message="Bắt đầu lấy nội dung bài báo")
         article = extract_article(url)
@@ -1903,7 +2248,9 @@ def process_job(job_id: str, payload: dict) -> None:
             article.title = headline
         update_job(job_id, progress=18, message=f"Tiêu đề: {shorten(article.title, 90)}")
 
-        scenes, script_text = build_scene_shells(article, duration, pace, headline, language)
+        if str(duration_value) == "auto":
+            duration = auto_duration_for_article(article, pace)
+        scenes, script_text = build_scene_shells(article, duration, pace, headline, language, style)
         update_job(
             job_id,
             stage="Đang dựng kịch bản",
@@ -1919,8 +2266,12 @@ def process_job(job_id: str, payload: dict) -> None:
             audio_path = job_dir / "voice.wav"
             voice_label = "giọng UK English" if language == "en" else "giọng tiếng Việt"
             update_job(job_id, stage="Đang tạo giọng đọc", progress=34, message=f"Tạo {voice_label} bằng OmniVoice")
-            create_voice_audio(script_text, audio_path, language, job_id)
-            measured_duration = probe_media_duration(audio_path)
+            if voice_id:
+                create_edge_scene_voice_audio(scenes, audio_path, voice_id, job_id)
+            else:
+                create_scene_voice_audio(scenes, audio_path, language, job_id, voice_preview_id)
+            script_text = ". ".join(scene["voice_text"] for scene in scenes)
+            measured_duration = None
             if measured_duration:
                 apply_scene_timing(scenes, measured_duration)
                 update_job(
@@ -2172,7 +2523,35 @@ def merge_continuation_chunks(chunks: list[str]) -> list[str]:
     return merged
 
 
-def build_scene_shells(article: Article, duration: int, pace: str, headline_override: str, language: str) -> tuple[list[dict], str]:
+def auto_duration_for_article(article: Article, pace: str) -> int:
+    words = word_count(normalize_text(f"{article.description} {article.body}"))
+    pace_factor = {"quick": 0.88, "balanced": 1.0, "slow": 1.12}.get(pace, 1.0)
+    # Bài ngắn không bị kéo lê; bài dài có thêm thời gian nhưng vẫn phù hợp video dọc.
+    return int(clamp((32 + words * 0.16) * pace_factor, 35, 150))
+
+
+def engaging_script_text(text: str, index: int, total: int, language: str, style: str) -> str:
+    clean = normalize_text(text)
+    if style == "faithful" or not clean:
+        return clean
+    if language == "en":
+        hooks = ["Here is the twist:", "Now, this gets interesting:", "But wait:", "The key detail is:"]
+        endings = ["That is worth watching.", "Quite a turn, isn't it?", "And that changes the picture."]
+    else:
+        hooks = ["Điểm đáng chú ý là:", "Chuyện bắt đầu thú vị đây:", "Nhưng khoan, còn chi tiết này:", "Mấu chốt nằm ở đây:"]
+        endings = ["Nghe là thấy có chuyện rồi!", "Khúc này mới thật sự đáng chú ý.", "Và thế là câu chuyện đổi chiều."]
+    if index == 0:
+        prefix = "Tin này đang khiến nhiều người chú ý: " if language == "vi" else "This story has everyone talking: "
+    else:
+        prefix = hooks[index % len(hooks)] + " "
+    result = prefix + clean[0].lower() + clean[1:] if len(clean) > 1 else prefix + clean
+    if style == "fun" and (index == total - 1 or index % 3 == 2):
+        result = f"{result} {endings[index % len(endings)]}"
+    return normalize_text(result)
+
+
+def build_scene_shells(article: Article, duration: int, pace: str, headline_override: str,
+                       language: str, style: str = "engaging") -> tuple[list[dict], str]:
     source_text = normalize_text(" ".join([article.description, article.body]))
     sentences = split_sentences(source_text) or [article.description or article.title]
     picked = selected_sentences_for_duration(sentences, duration, pace, language)
@@ -2182,19 +2561,22 @@ def build_scene_shells(article: Article, duration: int, pace: str, headline_over
 
     scenes: list[dict] = []
     for index, chunk in enumerate(chunks):
+        voice_text = engaging_script_text(chunk, index, len(chunks), language, style)
         headline = make_headline(source_title if index == 0 else chunk, keywords, index, language)
-        caption = shorten(translate_for_script(chunk, language), 92)
+        caption = shorten(translate_for_script(voice_text, language), 92)
         labels = make_labels(f"{source_title} {chunk}", keywords, index, language)
         scenes.append({
             "duration": 4.0,
             "headline": headline,
             "caption": caption,
-            "voice_text": chunk,
+            "voice_text": voice_text,
+            "source_text": chunk,
             "labels": labels,
             "image": "",
             "image_query": build_image_query(article, chunk, keywords, index),
             "sticker": choose_sticker(chunk, index),
             "variant": index % 5,
+            "motion": index % 8,
         })
 
     script_text = ". ".join(scene["voice_text"] for scene in scenes)
@@ -2205,6 +2587,54 @@ def build_scene_shells(article: Article, duration: int, pace: str, headline_over
 @app.route("/")
 def index():
     return send_from_directory(WEB_DIR, "index.html")
+
+
+@app.get("/api/voices")
+def voice_list():
+    locale = request.args.get("locale", "vi-VN")
+    try:
+        voices = edge_voices_for_locale(locale)
+    except Exception as exc:
+        return jsonify({"error": f"Không tải được danh sách voice: {shorten(str(exc), 180)}"}), 500
+    return jsonify({"locale": locale, "voices": voices})
+
+
+@app.post("/api/voice-preview")
+def voice_preview():
+    payload = request.get_json(force=True, silent=True) or {}
+    locale = payload.get("locale", "vi-VN")
+    voice_id = normalize_text(payload.get("voice_id", ""))
+    allowed = {item["id"] for item in edge_voices_for_locale(locale)}
+    if voice_id not in allowed:
+        return jsonify({"error": "Voice không thuộc quốc gia/ngôn ngữ đã chọn"}), 400
+    language = "vi" if locale.startswith("vi-") else "en"
+    default_text = (
+        "Xin chào! Đây là giọng đọc sẽ được giữ cố định xuyên suốt video của bạn."
+        if language == "vi" else
+        "Hello! This is the voice that will stay consistent throughout your video."
+    )
+    sample_text = shorten(normalize_text(payload.get("text", "")) or default_text, 180)
+    preview_id = uuid.uuid4().hex
+    output_path = VOICE_PREVIEW_DIR / f"{preview_id}.mp3"
+    try:
+        create_edge_audio_robust(sample_text, output_path, voice_id)
+    except Exception as exc:
+        return jsonify({"error": f"Không tạo được voice nghe thử: {shorten(str(exc), 180)}"}), 500
+    return jsonify({
+        "voice_preview_id": preview_id,
+        "voice_id": voice_id,
+        "audio_url": f"/voice-previews/{preview_id}.mp3",
+        "message": f"Đã chọn {voice_id} cho toàn bộ video",
+    })
+
+
+@app.get("/voice-previews/<preview_id>.mp3")
+def voice_preview_file(preview_id: str):
+    safe_id = re.sub(r"[^a-f0-9]", "", preview_id)[:32]
+    path = VOICE_PREVIEW_DIR / f"{safe_id}.mp3"
+    if not safe_id or not path.exists():
+        return jsonify({"error": "Không tìm thấy voice nghe thử"}), 404
+    return send_from_directory(VOICE_PREVIEW_DIR, path.name, as_attachment=False)
 
 
 @app.post("/api/generate")

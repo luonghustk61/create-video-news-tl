@@ -27,7 +27,8 @@
             <label class="field">
               <span>Thời lượng</span>
               <select id="duration" name="duration">
-                <option value="45" selected>45 giây</option>
+                <option value="auto" selected>Tự động theo bài báo</option>
+                <option value="45">45 giây</option>
                 <option value="60">60 giây</option>
                 <option value="83">83 giây như mẫu</option>
                 <option value="120">2 phút</option>
@@ -45,12 +46,33 @@
           </div>
 
           <label class="field">
-            <span>Ngôn ngữ voice</span>
+            <span>Quốc gia / ngôn ngữ voice</span>
             <select id="language" name="language">
-              <option value="vi" selected>Tiếng Việt mặc định</option>
-              <option value="en">English voice UK</option>
+              <option value="vi-VN" selected>Việt Nam — Tiếng Việt</option>
+              <option value="en-GB">Anh — English UK</option>
+              <option value="en-US">Mỹ — English US</option>
+              <option value="en-AU">Úc — English AU</option>
+              <option value="en-SG">Singapore — English</option>
             </select>
           </label>
+
+          <div class="grid-2">
+            <label class="field">
+              <span>Văn phong</span>
+              <select id="style" name="style">
+                <option value="engaging" selected>Cuốn hút, tự nhiên</option>
+                <option value="fun">Vui vẻ, hài hước</option>
+                <option value="faithful">Bám sát báo gốc</option>
+              </select>
+            </label>
+            <div class="field voice-sample-field">
+              <span>Chọn một giọng cố định</span>
+              <select id="voiceChoice" name="voiceChoice"></select>
+              <button id="previewVoiceButton" class="secondary" type="button">Nghe thử voice</button>
+            </div>
+          </div>
+          <audio id="voicePreviewAudio" class="voice-preview-audio" controls hidden></audio>
+          <p id="voicePreviewStatus" class="hint">Nghe thử để khóa đúng một giọng cho toàn bộ video.</p>
 
           <label class="field">
             <span>Tiêu đề thay thế</span>

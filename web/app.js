@@ -13,10 +13,15 @@ const previewTitle = document.querySelector("#previewTitle");
 const headlineInput = document.querySelector("#headline");
 const languageInput = document.querySelector("#language");
 const voiceLabel = document.querySelector("#voiceLabel");
+const previewVoiceButton = document.querySelector("#previewVoiceButton");
+const voicePreviewAudio = document.querySelector("#voicePreviewAudio");
+const voicePreviewStatus = document.querySelector("#voicePreviewStatus");
+const voiceChoice = document.querySelector("#voiceChoice");
 const mockPhone = document.querySelector("#mockPhone");
 const previewVideo = document.querySelector("#previewVideo");
 
 let currentJobId = "";
+let voicePreviewId = "";
 
 function refreshPreviewText() {
   const value = headlineInput.value.trim();
@@ -24,7 +29,37 @@ function refreshPreviewText() {
 }
 
 function refreshLanguageLabel() {
-  voiceLabel.textContent = languageInput.value === "en" ? "Gen giọng UK English" : "Gen giọng tiếng Việt";
+  voiceLabel.textContent = languageInput.value.startsWith("vi-") ? "Gen giọng tiếng Việt" : "Gen giọng English";
+  voicePreviewId = "";
+  voicePreviewAudio.hidden = true;
+  voicePreviewAudio.removeAttribute("src");
+  voicePreviewStatus.textContent = "Nghe thử để khóa đúng một giọng cho toàn bộ video.";
+}
+
+async function loadVoices() {
+  voiceChoice.disabled = true;
+  voiceChoice.innerHTML = '<option>Đang tải danh sách giọng...</option>';
+  try {
+    const response = await fetch(`/api/voices?locale=${encodeURIComponent(languageInput.value)}`);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Không tải được danh sách voice");
+    voiceChoice.innerHTML = "";
+    for (const voice of data.voices) {
+      const option = document.createElement("option");
+      option.value = voice.id;
+      const gender = voice.gender === "Female" ? "Nữ" : voice.gender === "Male" ? "Nam" : voice.gender;
+      option.textContent = `${voice.name} — ${gender}`;
+      voiceChoice.appendChild(option);
+    }
+    voicePreviewStatus.textContent = data.voices.length
+      ? `Có ${data.voices.length} giọng tự nhiên. Chọn một giọng rồi nghe thử.`
+      : "Quốc gia này chưa có voice khả dụng.";
+  } catch (error) {
+    voiceChoice.innerHTML = "<option>Không tải được voice</option>";
+    voicePreviewStatus.textContent = error.message;
+  } finally {
+    voiceChoice.disabled = false;
+  }
 }
 
 function resetPreviewState() {
@@ -40,8 +75,37 @@ function resetPreviewState() {
 }
 
 headlineInput.addEventListener("input", refreshPreviewText);
-languageInput.addEventListener("change", refreshLanguageLabel);
+languageInput.addEventListener("change", () => { refreshLanguageLabel(); loadVoices(); });
+voiceChoice.addEventListener("change", refreshLanguageLabel);
 refreshLanguageLabel();
+loadVoices();
+
+previewVoiceButton.addEventListener("click", async () => {
+  previewVoiceButton.disabled = true;
+  previewVoiceButton.textContent = "Đang tạo voice...";
+  voicePreviewStatus.textContent = "Lần đầu có thể lâu vì cần nạp model vào GPU.";
+  try {
+    const response = await fetch("/api/voice-preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ locale: languageInput.value, voice_id: voiceChoice.value })
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Không tạo được voice nghe thử");
+    voicePreviewId = data.voice_preview_id;
+    voicePreviewAudio.src = `${data.audio_url}?t=${Date.now()}`;
+    voicePreviewAudio.hidden = false;
+    voicePreviewAudio.load();
+    await voicePreviewAudio.play().catch(() => {});
+    voicePreviewStatus.textContent = data.message;
+    previewVoiceButton.textContent = "Tạo giọng khác";
+  } catch (error) {
+    voicePreviewStatus.textContent = error.message;
+    previewVoiceButton.textContent = "Thử lại voice";
+  } finally {
+    previewVoiceButton.disabled = false;
+  }
+});
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -56,9 +120,13 @@ form.addEventListener("submit", async (event) => {
 
   const payload = {
     url: form.url.value.trim(),
-    duration: Number(form.duration.value),
+    duration: form.duration.value,
     pace: form.pace.value,
-    language: form.language.value,
+    locale: form.language.value,
+    language: form.language.value.startsWith("vi-") ? "vi" : "en",
+    voice_id: voiceChoice.value,
+    style: form.style.value,
+    voice_preview_id: voicePreviewId,
     headline: form.headline.value.trim(),
     voice: form.voice.checked,
     websearch: form.websearch.checked
