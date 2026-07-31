@@ -90,6 +90,7 @@
             </label>
           </div>
 
+          <button class="secondary analyze-button" id="analyzeButton" type="button">Phân tích nguồn, facts và kịch bản</button>
           <button class="primary" id="submitButton" type="submit">Tạo preview</button>
         </form>
 
@@ -121,6 +122,24 @@
           <a id="downloadLink" class="download" hidden>Tải MP4</a>
         </div>
         <p id="savePath" class="save-path" hidden></p>
+      </section>
+
+      <section class="analysis-panel" id="analysisPanel" hidden>
+        <div class="analysis-heading">
+          <div>
+            <p class="eyebrow">PROJECT PIPELINE</p>
+            <h2 id="analysisTitle">Nguồn và kiểm chứng</h2>
+          </div>
+          <span class="status-pill" id="analysisStatus">Đang xử lý</span>
+        </div>
+        <nav class="analysis-tabs" aria-label="Thông tin dự án">
+          <button class="analysis-tab active" data-tab="source" type="button">Nguồn</button>
+          <button class="analysis-tab" data-tab="facts" type="button">Facts</button>
+          <button class="analysis-tab" data-tab="script" type="button">Kịch bản</button>
+        </nav>
+        <div id="sourceTab" class="analysis-content"></div>
+        <div id="factsTab" class="analysis-content" hidden></div>
+        <div id="scriptTab" class="analysis-content" hidden></div>
       </section>
     </main>
 

@@ -19,9 +19,105 @@ const voicePreviewStatus = document.querySelector("#voicePreviewStatus");
 const voiceChoice = document.querySelector("#voiceChoice");
 const mockPhone = document.querySelector("#mockPhone");
 const previewVideo = document.querySelector("#previewVideo");
+const analyzeButton = document.querySelector("#analyzeButton");
+const analysisPanel = document.querySelector("#analysisPanel");
+const analysisTitle = document.querySelector("#analysisTitle");
+const analysisStatus = document.querySelector("#analysisStatus");
+const sourceTab = document.querySelector("#sourceTab");
+const factsTab = document.querySelector("#factsTab");
+const scriptTab = document.querySelector("#scriptTab");
 
 let currentJobId = "";
 let voicePreviewId = "";
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
+}
+
+function jsonList(value) {
+  try { return JSON.parse(value || "[]"); } catch (_) { return []; }
+}
+
+function showAnalysis(bundle) {
+  const article = bundle.article || {};
+  const project = bundle.project || {};
+  analysisTitle.textContent = article.title || project.title || "Dự án bài báo";
+  analysisStatus.textContent = project.status === "script_ready" ? "Đã kiểm chứng" : project.status;
+  const warnings = bundle.warnings || jsonList(article.warnings_json);
+  sourceTab.innerHTML = `
+    <dl class="source-grid">
+      <dt>Nhà xuất bản</dt><dd>${escapeHtml(article.publisher || "Không rõ")}</dd>
+      <dt>Ngày đăng</dt><dd>${escapeHtml(article.published_at || "Không rõ")}</dd>
+      <dt>URL</dt><dd><a href="${escapeHtml(article.canonical_url || project.source_url)}" target="_blank" rel="noreferrer">${escapeHtml(article.canonical_url || project.source_url)}</a></dd>
+    </dl>
+    ${warnings.length ? `<div class="analysis-warning">${warnings.map(escapeHtml).join("<br>")}</div>` : ""}
+    <div class="article-body">${escapeHtml(article.body || "").replaceAll("\n", "<br>")}</div>`;
+  factsTab.innerHTML = `
+    <div class="analysis-table-wrap"><table class="analysis-table">
+      <thead><tr><th>Claim</th><th>Trích nguồn</th><th>Độ tin cậy</th><th>Trạng thái</th></tr></thead>
+      <tbody>${(bundle.facts || []).map(fact => `<tr>
+        <td>${escapeHtml(fact.claim)}</td>
+        <td><a href="${escapeHtml(fact.source_url)}" target="_blank" rel="noreferrer">${escapeHtml(fact.source_quote)}</a></td>
+        <td>${Math.round(Number(fact.confidence) * 100)}%</td>
+        <td>${escapeHtml(fact.verification_status)}</td>
+      </tr>`).join("")}</tbody>
+    </table></div>`;
+  scriptTab.innerHTML = (bundle.script || []).map((sentence, index) => `
+    <article class="script-sentence">
+      <strong>${index + 1}. ${escapeHtml(sentence.display_text)}</strong>
+      <p>${escapeHtml(sentence.speech_text)}</p>
+      <small>Facts: ${jsonList(sentence.fact_ids_json).map(escapeHtml).join(", ")} · Audit: ${escapeHtml(sentence.audit_status)}</small>
+    </article>`).join("");
+}
+
+document.querySelectorAll(".analysis-tab").forEach(tab => {
+  tab.addEventListener("click", () => {
+    document.querySelectorAll(".analysis-tab").forEach(item => item.classList.toggle("active", item === tab));
+    sourceTab.hidden = tab.dataset.tab !== "source";
+    factsTab.hidden = tab.dataset.tab !== "facts";
+    scriptTab.hidden = tab.dataset.tab !== "script";
+  });
+});
+
+analyzeButton.addEventListener("click", async () => {
+  const url = document.querySelector("#url").value.trim();
+  if (!url) {
+    document.querySelector("#url").reportValidity();
+    return;
+  }
+  analysisPanel.hidden = false;
+  analysisStatus.textContent = "Đang xử lý";
+  sourceTab.innerHTML = "<p>Đang tải bài báo, trích facts và kiểm tra từng câu… Lần đầu Ollama có thể mất vài phút.</p>";
+  factsTab.innerHTML = "";
+  scriptTab.innerHTML = "";
+  analyzeButton.disabled = true;
+  try {
+    const response = await fetch("/api/projects/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        url,
+        duration: document.querySelector("#duration").value,
+        pace: document.querySelector("#pace").value,
+        language: languageInput.value,
+        mode: "auto_safe"
+      })
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Không phân tích được bài báo");
+    showAnalysis(data);
+  } catch (error) {
+    analysisStatus.textContent = "Lỗi";
+    sourceTab.innerHTML = `<div class="analysis-warning">${escapeHtml(error.message)}</div>`;
+  } finally {
+    analyzeButton.disabled = false;
+  }
+});
 
 function refreshPreviewText() {
   const value = headlineInput.value.trim();

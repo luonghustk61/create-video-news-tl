@@ -27,6 +27,10 @@ from bs4 import BeautifulSoup
 from flask import Flask, jsonify, request, send_from_directory
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps, ImageStat
 
+from article_video.database import Database
+from article_video.security import UnsafeUrlError
+from article_video.services.project_pipeline import ProjectPipeline
+
 
 BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = BASE_DIR / "web"
@@ -48,6 +52,7 @@ USER_AGENT = (
 app = Flask(__name__, static_folder=str(WEB_DIR), static_url_path="/static")
 jobs: dict[str, dict] = {}
 edge_voice_cache: dict[str, list[dict]] = {}
+project_database = Database()
 
 OMNIVOICE_BASE_URL = os.environ.get("OMNIVOICE_BASE_URL", "http://127.0.0.1:3900").rstrip("/")
 OMNIVOICE_VI_VOICE = os.environ.get("OMNIVOICE_VI_VOICE", "default")
@@ -2587,6 +2592,44 @@ def build_scene_shells(article: Article, duration: int, pace: str, headline_over
 @app.route("/")
 def index():
     return send_from_directory(WEB_DIR, "index.html")
+
+
+@app.get("/api/projects")
+def list_saved_projects():
+    return jsonify({"projects": project_database.list_projects()})
+
+
+@app.get("/api/projects/<project_id>")
+def saved_project(project_id: str):
+    bundle = project_database.project_bundle(project_id)
+    if bundle is None:
+        return jsonify({"error": "Không tìm thấy dự án"}), 404
+    return jsonify(bundle)
+
+
+@app.post("/api/projects/analyze")
+def analyze_project():
+    payload = request.get_json(force=True, silent=True) or {}
+    locale = str(payload.get("language") or "vi")
+    language = "vi" if locale.startswith("vi") else "en"
+    raw_duration = payload.get("duration")
+    duration = int(raw_duration) if str(raw_duration).isdigit() else None
+    pace_map = {"quick": "fast", "balanced": "natural", "slow": "slow"}
+    try:
+        result = ProjectPipeline(database=project_database).analyze(
+            url=str(payload.get("url") or ""),
+            language=language,
+            duration=duration,
+            pace=pace_map.get(str(payload.get("pace")), "natural"),
+            mode=str(payload.get("mode") or "auto_safe"),
+        )
+        return jsonify(result)
+    except UnsafeUrlError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except requests.RequestException as exc:
+        return jsonify({"error": f"Không tải được bài báo: {shorten(str(exc), 240)}"}), 502
+    except Exception as exc:
+        return jsonify({"error": f"Không phân tích được bài báo: {shorten(str(exc), 240)}"}), 500
 
 
 @app.get("/api/voices")

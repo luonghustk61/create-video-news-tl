@@ -1,0 +1,302 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+from .config import load_config, resolve_project_path
+from .models import ArticleDocument
+from .schemas import Fact, MediaCandidate, ScenePlan, ScriptDocument
+
+
+SCHEMA_VERSION = 1
+
+
+class Database:
+    def __init__(self, path: Path | None = None):
+        config = load_config()
+        configured = config["app"]["database_url"].removeprefix("sqlite:///")
+        self.path = path or resolve_project_path(config, configured)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.migrate()
+
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        connection = sqlite3.connect(self.path, timeout=30)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute("PRAGMA journal_mode=WAL")
+        try:
+            yield connection
+            connection.commit()
+        finally:
+            connection.close()
+
+    def migrate(self) -> None:
+        with self.connect() as db:
+            db.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS projects (
+                    id TEXT PRIMARY KEY, title TEXT NOT NULL, source_url TEXT NOT NULL,
+                    language TEXT NOT NULL, mode TEXT NOT NULL, status TEXT NOT NULL,
+                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                    error_message TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE IF NOT EXISTS articles (
+                    id TEXT PRIMARY KEY, project_id TEXT NOT NULL UNIQUE,
+                    canonical_url TEXT, publisher TEXT, title TEXT, subtitle TEXT,
+                    author TEXT, published_at TEXT, updated_at TEXT, body TEXT,
+                    metadata_json TEXT NOT NULL, warnings_json TEXT NOT NULL,
+                    FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+                );
+                CREATE TABLE IF NOT EXISTS article_sources (
+                    id TEXT PRIMARY KEY, project_id TEXT NOT NULL, url TEXT NOT NULL,
+                    name TEXT, source_type TEXT, content TEXT, metadata_json TEXT NOT NULL,
+                    FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+                );
+                CREATE TABLE IF NOT EXISTS facts (
+                    id TEXT PRIMARY KEY, project_id TEXT NOT NULL, claim TEXT NOT NULL,
+                    source_quote TEXT NOT NULL, source_url TEXT NOT NULL, source_name TEXT,
+                    source_type TEXT, paragraph_index INTEGER, entities_json TEXT NOT NULL,
+                    confidence REAL NOT NULL, verification_status TEXT NOT NULL, created_at TEXT NOT NULL,
+                    FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+                );
+                CREATE TABLE IF NOT EXISTS script_versions (
+                    id TEXT PRIMARY KEY, project_id TEXT NOT NULL, version INTEGER NOT NULL,
+                    language TEXT NOT NULL, target_duration REAL, estimated_duration REAL,
+                    audit_rounds INTEGER, render_allowed INTEGER, created_at TEXT NOT NULL,
+                    FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+                );
+                CREATE TABLE IF NOT EXISTS script_sentences (
+                    id TEXT PRIMARY KEY, script_version_id TEXT NOT NULL, project_id TEXT NOT NULL,
+                    order_index INTEGER NOT NULL, display_text TEXT NOT NULL, speech_text TEXT NOT NULL,
+                    language TEXT NOT NULL, fact_ids_json TEXT NOT NULL, sentence_type TEXT NOT NULL,
+                    audit_status TEXT NOT NULL, audit_notes TEXT NOT NULL,
+                    FOREIGN KEY(script_version_id) REFERENCES script_versions(id) ON DELETE CASCADE,
+                    FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+                );
+                CREATE TABLE IF NOT EXISTS scenes (
+                    id TEXT PRIMARY KEY, project_id TEXT NOT NULL, order_index INTEGER NOT NULL,
+                    start_time REAL, end_time REAL, duration REAL, voice_text TEXT, speech_text TEXT,
+                    subtitle_text TEXT, overlay_label TEXT, overlay_headline TEXT,
+                    fact_ids_json TEXT NOT NULL, visual_brief TEXT, search_queries_json TEXT NOT NULL,
+                    metadata_json TEXT NOT NULL, status TEXT NOT NULL,
+                    FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+                );
+                CREATE TABLE IF NOT EXISTS media_candidates (
+                    id TEXT PRIMARY KEY, scene_id TEXT NOT NULL, media_type TEXT, original_url TEXT,
+                    local_path TEXT, source_page_url TEXT, source_domain TEXT, title TEXT, caption TEXT,
+                    alt_text TEXT, credit TEXT, license_name TEXT, license_url TEXT, width INTEGER,
+                    height INTEGER, date_context TEXT, metadata_score REAL, semantic_score REAL,
+                    vision_score REAL, final_score REAL, validation_notes TEXT, approved INTEGER,
+                    manually_selected INTEGER, metadata_json TEXT NOT NULL,
+                    FOREIGN KEY(scene_id) REFERENCES scenes(id) ON DELETE CASCADE
+                );
+                CREATE TABLE IF NOT EXISTS approved_media (
+                    id TEXT PRIMARY KEY, scene_id TEXT NOT NULL UNIQUE, media_candidate_id TEXT,
+                    locked INTEGER NOT NULL DEFAULT 0, approved_at TEXT NOT NULL,
+                    FOREIGN KEY(scene_id) REFERENCES scenes(id) ON DELETE CASCADE
+                );
+                CREATE TABLE IF NOT EXISTS voice_segments (
+                    id TEXT PRIMARY KEY, scene_id TEXT NOT NULL, voice_id TEXT, speech_hash TEXT,
+                    local_path TEXT, duration REAL, sample_rate INTEGER, status TEXT, metadata_json TEXT NOT NULL,
+                    FOREIGN KEY(scene_id) REFERENCES scenes(id) ON DELETE CASCADE
+                );
+                CREATE TABLE IF NOT EXISTS subtitle_cues (
+                    id TEXT PRIMARY KEY, scene_id TEXT NOT NULL, start_time REAL, end_time REAL,
+                    text TEXT NOT NULL, style TEXT, metadata_json TEXT NOT NULL,
+                    FOREIGN KEY(scene_id) REFERENCES scenes(id) ON DELETE CASCADE
+                );
+                CREATE TABLE IF NOT EXISTS render_jobs (
+                    id TEXT PRIMARY KEY, project_id TEXT NOT NULL, status TEXT, progress REAL,
+                    output_path TEXT, ffmpeg_command_json TEXT NOT NULL, validation_json TEXT NOT NULL,
+                    error_message TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                    FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+                );
+                CREATE TABLE IF NOT EXISTS pronunciation_entries (
+                    id TEXT PRIMARY KEY, language TEXT NOT NULL, display_text TEXT NOT NULL,
+                    speech_text TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                    UNIQUE(language, display_text)
+                );
+                CREATE TABLE IF NOT EXISTS app_settings (
+                    key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
+                """
+            )
+            project_columns = {
+                row["name"] for row in db.execute("PRAGMA table_info(projects)").fetchall()
+            }
+            if "error_message" not in project_columns:
+                db.execute(
+                    "ALTER TABLE projects ADD COLUMN error_message TEXT NOT NULL DEFAULT ''"
+                )
+            db.execute(
+                "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)",
+                (SCHEMA_VERSION, self._now()),
+            )
+
+    @staticmethod
+    def _now() -> str:
+        return datetime.now(timezone.utc).isoformat()
+
+    def create_project(self, source_url: str, language: str = "vi", mode: str = "auto_safe") -> str:
+        project_id = uuid.uuid4().hex
+        now = self._now()
+        with self.connect() as db:
+            db.execute(
+                """INSERT INTO projects
+                   (id, title, source_url, language, mode, status, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (project_id, "Untitled project", source_url, language, mode, "created", now, now),
+            )
+        return project_id
+
+    def update_project_status(self, project_id: str, status: str, error_message: str = "") -> None:
+        with self.connect() as db:
+            db.execute(
+                "UPDATE projects SET status=?, error_message=?, updated_at=? WHERE id=?",
+                (status, error_message[:1000], self._now(), project_id),
+            )
+
+    def save_article(self, project_id: str, article: ArticleDocument) -> None:
+        article_id = uuid.uuid4().hex
+        metadata = {
+            "headings": article.headings,
+            "quotes": article.quotes,
+            "images": article.images,
+            "videos": article.videos,
+            "outbound_links": article.outbound_links,
+            "raw_html_path": article.raw_html_path,
+        }
+        with self.connect() as db:
+            db.execute(
+                """
+                INSERT INTO articles VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(project_id) DO UPDATE SET
+                  canonical_url=excluded.canonical_url, publisher=excluded.publisher,
+                  title=excluded.title, subtitle=excluded.subtitle, author=excluded.author,
+                  published_at=excluded.published_at, updated_at=excluded.updated_at,
+                  body=excluded.body, metadata_json=excluded.metadata_json,
+                  warnings_json=excluded.warnings_json
+                """,
+                (
+                    article_id, project_id, article.canonical_url, article.publisher, article.title,
+                    article.subtitle, article.author, article.published_at, article.updated_at,
+                    article.text, json.dumps(metadata, ensure_ascii=False),
+                    json.dumps(article.warnings, ensure_ascii=False),
+                ),
+            )
+            db.execute(
+                "UPDATE projects SET title=?, status='article_ready', updated_at=? WHERE id=?",
+                (article.title, self._now(), project_id),
+            )
+
+    def replace_facts(self, project_id: str, facts: list[Fact]) -> None:
+        with self.connect() as db:
+            db.execute("DELETE FROM facts WHERE project_id=?", (project_id,))
+            for fact in facts:
+                db.execute(
+                    "INSERT INTO facts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        fact.id, project_id, fact.claim, fact.source_quote, fact.source_url,
+                        fact.source_name, fact.source_type, fact.paragraph_index,
+                        json.dumps(fact.entities, ensure_ascii=False), fact.confidence,
+                        fact.verification_status, self._now(),
+                    ),
+                )
+            db.execute(
+                "UPDATE projects SET status='facts_ready', updated_at=? WHERE id=?",
+                (self._now(), project_id),
+            )
+
+    def save_script(self, project_id: str, script: ScriptDocument) -> str:
+        version_id = uuid.uuid4().hex
+        with self.connect() as db:
+            version = db.execute(
+                "SELECT COALESCE(MAX(version), 0) + 1 FROM script_versions WHERE project_id=?",
+                (project_id,),
+            ).fetchone()[0]
+            db.execute(
+                "INSERT INTO script_versions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    version_id, project_id, version, script.language, script.target_duration,
+                    script.estimated_duration, script.audit_rounds, int(script.render_allowed), self._now(),
+                ),
+            )
+            for sentence in script.sentences:
+                db.execute(
+                    "INSERT INTO script_sentences VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        sentence.id, version_id, project_id, sentence.order_index,
+                        sentence.display_text, sentence.speech_text, sentence.language,
+                        json.dumps(sentence.fact_ids), sentence.sentence_type,
+                        sentence.audit_status, sentence.audit_notes,
+                    ),
+                )
+            db.execute(
+                "UPDATE projects SET status='script_ready', updated_at=? WHERE id=?",
+                (self._now(), project_id),
+            )
+        return version_id
+
+    def replace_scenes(self, project_id: str, scenes: list[ScenePlan]) -> None:
+        with self.connect() as db:
+            db.execute("DELETE FROM scenes WHERE project_id=?", (project_id,))
+            for scene in scenes:
+                metadata = scene.model_dump(
+                    exclude={
+                        "id", "order_index", "start_time", "end_time", "duration", "voice_text",
+                        "speech_text", "subtitle_text", "overlay_label", "overlay_headline",
+                        "fact_ids", "visual_brief", "search_queries", "status",
+                    }
+                )
+                db.execute(
+                    "INSERT INTO scenes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        scene.id, project_id, scene.order_index, scene.start_time, scene.end_time,
+                        scene.duration, scene.voice_text, scene.speech_text, scene.subtitle_text,
+                        scene.overlay_label, scene.overlay_headline, json.dumps(scene.fact_ids),
+                        scene.visual_brief, json.dumps(scene.search_queries, ensure_ascii=False),
+                        json.dumps(metadata, ensure_ascii=False), scene.status,
+                    ),
+                )
+
+    def list_projects(self) -> list[dict[str, Any]]:
+        with self.connect() as db:
+            return [dict(row) for row in db.execute("SELECT * FROM projects ORDER BY updated_at DESC")]
+
+    def project_bundle(self, project_id: str) -> dict[str, Any] | None:
+        with self.connect() as db:
+            project = db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
+            if not project:
+                return None
+            article = db.execute("SELECT * FROM articles WHERE project_id=?", (project_id,)).fetchone()
+            facts = [dict(row) for row in db.execute("SELECT * FROM facts WHERE project_id=? ORDER BY rowid", (project_id,))]
+            script = [
+                dict(row)
+                for row in db.execute(
+                    """
+                    SELECT ss.* FROM script_sentences ss
+                    JOIN script_versions sv ON sv.id=ss.script_version_id
+                    WHERE ss.project_id=? AND sv.version=(
+                      SELECT MAX(version) FROM script_versions WHERE project_id=?
+                    ) ORDER BY ss.order_index
+                    """,
+                    (project_id, project_id),
+                )
+            ]
+            scenes = [dict(row) for row in db.execute("SELECT * FROM scenes WHERE project_id=? ORDER BY order_index", (project_id,))]
+            return {
+                "project": dict(project),
+                "article": dict(article) if article else None,
+                "facts": facts,
+                "script": script,
+                "scenes": scenes,
+            }
