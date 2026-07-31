@@ -9,6 +9,12 @@ OmniVoice-Studio/
 OmniVoiceData/
 
 .env
+config/local.yaml
+data/*.db
+data/*.db-*
+projects/
+.pytest_cache/
+.ruff_cache/
 *.log
 *.tmp
 *.wav

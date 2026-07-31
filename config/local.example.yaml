@@ -1,0 +1,12 @@
+# Copy to config/local.yaml for machine-specific overrides.
+# This file is committed; config/local.yaml is ignored.
+ollama:
+  text_model: auto
+  vision_model: auto
+  embedding_model: auto
+
+omnivoice:
+  root_path: auto
+  python_executable: auto
+  vi_voice_reference: auto
+  en_voice_reference: auto

@@ -1,0 +1,58 @@
+app:
+  host: 127.0.0.1
+  port: 7860
+  projects_dir: projects
+  database_url: sqlite:///data/article_video.db
+
+ollama:
+  base_url: http://127.0.0.1:11434
+  text_model: auto
+  vision_model: auto
+  embedding_model: auto
+  timeout_seconds: 300
+
+omnivoice:
+  root_path: auto
+  python_executable: auto
+  vi_voice_reference: auto
+  en_voice_reference: auto
+  output_sample_rate: 24000
+
+media:
+  search_retries: 3
+  auto_accept_score: 80
+  manual_review_score: 65
+  fallback_below_score: 65
+  prefer_article_media: true
+  prefer_official_sources: true
+  allow_unknown_license: false
+  mode: auto_safe
+
+content:
+  max_related_sources: 3
+  require_fact_ids: true
+  allow_unsourced_claims: false
+  enable_script_audit: true
+
+scenes:
+  min_duration: 3.0
+  max_duration: 6.5
+  maximum_asset_reuse: 2
+
+subtitle:
+  format: ass
+  maximum_lines: 2
+  maximum_words_per_chunk: 7
+
+render:
+  width: 1080
+  height: 1920
+  fps: 30
+  audio_normalization: true
+  video_encoder: h264_nvenc
+
+storage:
+  root: D:/Business/AutoGenVid/create-video-news-tl
+  cache_root: D:/Business/AutoGenVid/.cache
+  uv_cache: D:/Business/AutoGenVid/.uv-cache
+  pip_cache: D:/Business/AutoGenVid/.pip-cache
